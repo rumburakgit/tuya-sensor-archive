@@ -72,21 +72,36 @@ $$;
 -- oznacza, że grzejnik pracuje. Odcinek między kolejnymi odczytami
 -- grzejnika jest liczony, gdy na którymkolwiek jego końcu x >= p_prog
 -- (łapie też rozgrzewanie i stygnięcie przy progu), a odczyty dzieli
--- najwyżej p_max_przerwa (dłuższa przerwa w danych = odcinek pomijany).
+-- najwyżej p_max_przerwa.
+--
+-- Przerwy w danych (np. awaria internetu): dłuższy odcinek jest
+-- MOSTKOWANY linią prostą, gdy grzejnik pracował na OBU jego końcach,
+-- a przerwa nie przekracza p_max_mostek (12 h — dłużej to już zgadywanie).
+-- Pozostałe przerwy, w których grzejnik mógł pracować, są pomijane.
+-- Oba rodzaje zwracane są osobno (mostki, przerwy_pominiete), żeby
+-- aplikacja mogła je wyraźnie pokazać.
 --
 --   pole         = ∫ max(0, x − p_baza) dt  (°C·h, trapezy) po liczonych
 --                  odcinkach, przyciętych do zakresu (interpolacja liniowa);
---   czas_pracy_h = łączna długość liczonych odcinków w zakresie.
+--   czas_pracy_h = łączna długość liczonych odcinków w zakresie;
+--   pole_mostki, czas_mostki_h = ich część pochodząca z mostków.
 --
 -- Pole liczone od stałego poziomu „kocioł nie pracuje”, a nie od
 -- różnicy z początku okresu: przy podtrzymaniu i przy przygotowaniu
 -- na przyjazd daje wtedy podobny mnożnik m³/°C·h.
 --
--- Obie cechy są ściśle addytywne: suma po kolejnych zakresach = wynik
+-- Cechy są ściśle addytywne: suma po kolejnych zakresach = wynik
 -- dla zakresu łącznego. Nie ma limitu czasu pracy.
 --
 --   pracuje_na_koncu = brak odczytów od p_do, a w ostatnim odczycie
---                      grzejnik pracował (wynik może jeszcze wzrosnąć).
+--                      grzejnik pracował (wynik może jeszcze wzrosnąć);
+--   mostki, przerwy_pominiete = jsonb: [{od, do, h, x_od, x_do, pole}]
+--                      (od/do/h całej przerwy, pole tylko w zakresie).
+
+-- Poprzednia wersja (bez mostkowania przerw) miała inną sygnaturę.
+drop function if exists public.praca_grzejnika(
+    timestamptz, timestamptz, text, text, numeric, numeric, interval
+);
 
 create or replace function public.praca_grzejnika(
     p_od timestamptz,
@@ -95,13 +110,18 @@ create or replace function public.praca_grzejnika(
     p_device_id_odn text default 'bf09f3b9302d16a74froza',  -- Temp Kuchnias
     p_prog numeric default 0.2,
     p_baza numeric default -0.7,
-    p_max_przerwa interval default interval '1 hour'
+    p_max_przerwa interval default interval '1 hour',
+    p_max_mostek interval default interval '12 hours'
 )
 returns table (
     pole numeric,
     czas_pracy_h numeric,
+    pole_mostki numeric,
+    czas_mostki_h numeric,
     pracuje_na_koncu boolean,
-    ostatni_odczyt timestamptz
+    ostatni_odczyt timestamptz,
+    mostki jsonb,
+    przerwy_pominiete jsonb
 )
 language sql
 stable
@@ -111,7 +131,8 @@ with granice as (
     select
         (extract(epoch from p_od) * 1000)::bigint as lo,
         (extract(epoch from p_do) * 1000)::bigint as hi,
-        (extract(epoch from p_max_przerwa) * 1000)::bigint as przerwa
+        (extract(epoch from p_max_przerwa) * 1000)::bigint as przerwa,
+        (extract(epoch from p_max_mostek) * 1000)::bigint as mostek
 ),
 zasieg as (
     -- Odczyty zakresu plus ostatni przed nim i pierwszy po nim
@@ -152,20 +173,35 @@ odcinki as (
     from odczyty o
     window w as (order by o.t)
 ),
-liczone as (
+-- Odcinki w zakresie, w których grzejnik pracował, z rodzajem:
+-- 'zwykly' (odczyty co kilka minut), 'mostek' albo 'pominiety'.
+kandydaci as (
     select
-        s.t1, s.t2,
+        s.t1, s.t2, s.x1, s.x2,
         greatest(0, s.x1 - p_baza) as y1,
         greatest(0, s.x2 - p_baza) as y2,
         greatest(s.t1, z.lo) as a,
-        least(s.t2, z.hi) as b
+        least(s.t2, z.hi) as b,
+        case
+            when s.t2 - s.t1 <= z.przerwa then 'zwykly'
+            when s.t2 - s.t1 <= z.mostek and least(s.x1, s.x2) >= p_prog then 'mostek'
+            else 'pominiety'
+        end as rodzaj
     from odcinki s
     cross join zasieg z
     where s.t1 is not null
       and s.t2 > s.t1
-      and s.t2 - s.t1 <= z.przerwa
       and greatest(s.x1, s.x2) >= p_prog
       and least(s.t2, z.hi) > greatest(s.t1, z.lo)
+),
+liczone as (
+    select
+        k.*,
+        (
+            (y1 + (y2 - y1) * (a - t1) / (t2 - t1))
+          + (y1 + (y2 - y1) * (b - t1) / (t2 - t1))
+        ) / 2 * (b - a) / 3600000.0 as pole_odc
+    from kandydaci k
 ),
 ostatni as (
     select o.t, o.x
@@ -176,17 +212,41 @@ ostatni as (
 )
 select
     round(coalesce((
-        select sum(
-            (
-                (y1 + (y2 - y1) * (a - t1) / (t2 - t1))
-              + (y1 + (y2 - y1) * (b - t1) / (t2 - t1))
-            ) / 2 * (b - a) / 3600000.0
-        ) from liczone
+        select sum(pole_odc) from liczone where rodzaj <> 'pominiety'
     ), 0), 3) as pole,
-    round(coalesce((select sum(b - a) from liczone), 0) / 3600000.0, 3) as czas_pracy_h,
+    round(coalesce((
+        select sum(b - a) from liczone where rodzaj <> 'pominiety'
+    ), 0) / 3600000.0, 3) as czas_pracy_h,
+    round(coalesce((
+        select sum(pole_odc) from liczone where rodzaj = 'mostek'
+    ), 0), 3) as pole_mostki,
+    round(coalesce((
+        select sum(b - a) from liczone where rodzaj = 'mostek'
+    ), 0) / 3600000.0, 3) as czas_mostki_h,
     coalesce((select z.t_po is null from zasieg z) and (select o.x >= p_prog from ostatni o), false)
         as pracuje_na_koncu,
-    (select to_timestamp(o.t / 1000.0) from ostatni o) as ostatni_odczyt;
+    (select to_timestamp(o.t / 1000.0) from ostatni o) as ostatni_odczyt,
+    coalesce((
+        select jsonb_agg(jsonb_build_object(
+            'od', to_timestamp(t1 / 1000.0),
+            'do', to_timestamp(t2 / 1000.0),
+            'h', round((t2 - t1) / 3600000.0, 2),
+            'x_od', x1,
+            'x_do', x2,
+            'pole', round(pole_odc, 3)
+        ) order by t1)
+        from liczone where rodzaj = 'mostek'
+    ), '[]'::jsonb) as mostki,
+    coalesce((
+        select jsonb_agg(jsonb_build_object(
+            'od', to_timestamp(t1 / 1000.0),
+            'do', to_timestamp(t2 / 1000.0),
+            'h', round((t2 - t1) / 3600000.0, 2),
+            'x_od', x1,
+            'x_do', x2
+        ) order by t1)
+        from liczone where rodzaj = 'pominiety'
+    ), '[]'::jsonb) as przerwy_pominiete;
 $$;
 
 
@@ -274,7 +334,7 @@ revoke execute on function public.temperatura_grupy(text, bigint)
     from public, anon, authenticated;
 
 revoke execute on function public.praca_grzejnika(
-    timestamptz, timestamptz, text, text, numeric, numeric, interval
+    timestamptz, timestamptz, text, text, numeric, numeric, interval, interval
 ) from public, anon, authenticated;
 
 revoke execute on function public.cechy_okresow_grzania(
@@ -284,7 +344,7 @@ revoke execute on function public.cechy_okresow_grzania(
 grant execute on function public.temperatura_grupy(text, bigint) to service_role;
 
 grant execute on function public.praca_grzejnika(
-    timestamptz, timestamptz, text, text, numeric, numeric, interval
+    timestamptz, timestamptz, text, text, numeric, numeric, interval, interval
 ) to service_role;
 
 grant execute on function public.cechy_okresow_grzania(

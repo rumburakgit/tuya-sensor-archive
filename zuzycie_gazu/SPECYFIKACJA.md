@@ -79,14 +79,22 @@ pole  = ∫ max(0, x(t) − p_baza) dt   po odcinkach, w których grzejnik pracu
 - `T_kuchnia(t)` = ostatni odczyt kuchni nie późniejszy niż odczyt grzejnika (`ostatnia_temperatura()`).
 - Odcinek między kolejnymi odczytami grzejnika jest liczony, gdy na którymkolwiek jego końcu
   `x ≥ p_prog` (0,2 °C) — łapie też rozgrzewanie i stygnięcie przy progu — a odczyty dzieli
-  najwyżej `p_max_przerwa` (1 h; odczyty są co ~5 min, dłuższa przerwa = brak danych, odcinek pomijany).
+  najwyżej `p_max_przerwa` (1 h; odczyty są co ~5 min, dłuższa przerwa = brak danych).
+- **Przerwy w danych** (np. awaria internetu 1.12.2026 9:41–16:40): odcinek dłuższy niż
+  `p_max_przerwa` jest **mostkowany linią prostą**, gdy grzejnik pracował na **obu** jego końcach
+  (`x ≥ p_prog`), a przerwa nie przekracza `p_max_mostek` (12 h — dłużej to już zgadywanie).
+  Pozostałe przerwy, w których grzejnik mógł pracować, są pomijane. Żadne dane nie są dopisywane
+  do bazy — linia prosta istnieje tylko w obliczeniu. Funkcja zwraca osobno `pole_mostki`,
+  `czas_mostki_h` oraz listy `mostki` i `przerwy_pominiete` (jsonb: `od`, `do`, `h`, `x_od`,
+  `x_do`, `pole`), żeby aplikacja mogła je wyraźnie oznaczyć.
 - Trapezy, odcinki na granicach zakresu przycinane z interpolacją liniową, więc **pole i czas
   pracy są ściśle addytywne** (suma po kolejnych zakresach = wynik dla zakresu łącznego) i granice
   pomiaru mogą wypadać w trakcie grzania.
 - `czas_pracy_h` = łączna długość liczonych odcinków w zakresie.
 - `pracuje_na_koncu = true`, gdy po końcu zakresu nie ma odczytów, a w ostatnim grzejnik pracował
   (wynik może jeszcze wzrosnąć).
-- Parametry: `p_prog = 0,2`, `p_baza = −0,7`, `p_max_przerwa = 1 h` (domyślne w SQL).
+- Parametry: `p_prog = 0,2`, `p_baza = −0,7`, `p_max_przerwa = 1 h`, `p_max_mostek = 12 h`
+  (domyślne w SQL; aplikacja podaje `p_max_mostek` jawnie ze stałej `MAX_MOSTEK_H`).
 
 ### Wzrost mieszkania — `cechy_okresow_grzania(p_od, p_do)`
 
@@ -138,6 +146,10 @@ w `prezentacja/panel.py`. Opcjonalnie w `.env`: `GAZ_KWH_NA_M3` (domyślnie 11,1
 - **Szacunek**: zakres od–do (domyślnie ostatnie 7 dni), wynik modelu domyślnego w m³, kWh
   (i zł), obok wyniki pozostałych modeli; czas pracy i pole; tabela okresów grzania z cechami;
   ostrzeżenia, gdy grzejnik pracuje w ostatnim odczycie albo rozgrzewanie wychodzi poza zakres. Zakres szacunku nie musi być czysty.
+  Mostki przez przerwy w danych pokazane w osobnej, kreskowanej ramce „Linia prosta” (przerwa,
+  jej długość, pole szacowane), z rozbiciem „w tym ≈ X m³ z linii prostej” (model A) i „w tym
+  linia prosta: h, °C·h” przy polu; pominięte przerwy jako zwykłe ostrzeżenie. W tabeli czystych
+  pomiarów te same informacje jako znaczniki przy notatce.
 - **Modele**: współczynniki i błąd „zostaw jeden”.
 - **Czyste pomiary**: formularz (od, do, stany licznika albo zużycie, notatka); tabela z cechami,
   przewidywaniem modelu domyślnego i różnicą; pomiar można wyłączyć z dopasowania albo usunąć.

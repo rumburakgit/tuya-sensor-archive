@@ -80,6 +80,10 @@ MODELE = [
 
 KOMUNIKAT_SQL = "czy wdrożono analityka/003_gas_usage.sql?"
 
+# Najdłuższa przerwa w danych (np. awaria internetu) mostkowana linią
+# prostą w praca_grzejnika(); dłuższa = pominięta.
+MAX_MOSTEK_H = 12
+
 
 # --------------------------------------------------
 # Czas
@@ -119,7 +123,12 @@ def filtr_liczba(x, miejsca=2):
 def cechy_zakresu(od, do):
     """Cechy pracy grzejnika i okresy grzania w zakresie [od, do), sumy i ostrzeżenia."""
     zakres = {"p_od": od.isoformat(), "p_do": do.isoformat()}
-    praca = (supabase.rpc("praca_grzejnika", zakres).execute().data or [{}])[0]
+    praca = (
+        supabase.rpc(
+            "praca_grzejnika", dict(zakres, p_max_mostek=f"{MAX_MOSTEK_H} hours")
+        ).execute().data
+        or [{}]
+    )[0]
     wiersze = supabase.rpc("cechy_okresow_grzania", zakres).execute().data or []
 
     okresy = []
@@ -136,8 +145,36 @@ def cechy_zakresu(od, do):
 
     sumy = {k: float(praca.get(k) or 0) for k in CECHY_PRACY}
     sumy.update({k: sum(o[k] for o in okresy) for k in CECHY_OKRESOW})
+    sumy["pole_mostki"] = float(praca.get("pole_mostki") or 0)
+    sumy["czas_mostki_h"] = float(praca.get("czas_mostki_h") or 0)
+
+    # Przerwy w danych: mostkowane linią prostą i pominięte.
+    mostki = [
+        dict(m, od=z_bazy(m["od"]), do=z_bazy(m["do"]))
+        for m in praca.get("mostki") or []
+    ]
+    pominiete = [
+        dict(m, od=z_bazy(m["od"]), do=z_bazy(m["do"]))
+        for m in praca.get("przerwy_pominiete") or []
+    ]
+
+    for m in mostki:
+        m["tekst"] = (
+            f"Przerwa w danych {filtr_czas(m['od'])} – {filtr_czas(m['do'])} "
+            f"({filtr_liczba(m['h'], 1)} h): grzejnik pracował przed i po, przyjęto "
+            f"LINIĘ PROSTĄ — {filtr_liczba(m['pole'], 1)} °C·h pola to dane szacowane."
+        )
 
     ostrzezenia = []
+    for m in pominiete:
+        powod = (
+            f"dłuższa niż {MAX_MOSTEK_H} h" if m["h"] > MAX_MOSTEK_H
+            else "grzejnik pracował tylko na jednym jej końcu"
+        )
+        ostrzezenia.append(
+            f"Przerwa w danych {filtr_czas(m['od'])} – {filtr_czas(m['do'])} "
+            f"({filtr_liczba(m['h'], 1)} h) pominięta ({powod}) — wynik może być zaniżony."
+        )
     if praca.get("pracuje_na_koncu"):
         ostrzezenia.append(
             "Grzejnik pracuje w ostatnim odczycie "
@@ -149,7 +186,7 @@ def cechy_zakresu(od, do):
             "liczony jest tylko w części w zakresie (pole jest liczone dokładnie)."
         )
 
-    return okresy, sumy, ostrzezenia
+    return okresy, sumy, ostrzezenia, mostki
 
 
 def pobierz_pomiary():
@@ -166,7 +203,8 @@ def pobierz_pomiary():
     pomiary = []
     for w in wiersze:
         od, do = z_bazy(w["poczatek"]), z_bazy(w["koniec"])
-        okresy, sumy, ostrzezenia = cechy_zakresu(od, do)
+        okresy, sumy, ostrzezenia, mostki = cechy_zakresu(od, do)
+        ostrzezenia = [m["tekst"] for m in mostki] + ostrzezenia
         pomiary.append({
             "id": w["id"],
             "poczatek": od,
@@ -337,6 +375,9 @@ tr.wylaczony td { opacity: .45; }
 .kom.uwaga { background: var(--uwaga-tlo); color: var(--uwaga); }
 .kom.blad { background: var(--zly-tlo); color: var(--zly); }
 .kom.ok { background: var(--dobry-tlo); color: var(--dobry); }
+.kom.mostek { background: repeating-linear-gradient(135deg, var(--uwaga-tlo) 0 10px, transparent 10px 20px);
+              border: 2px dashed var(--uwaga); color: var(--tekst); }
+.kom.mostek b { color: var(--uwaga); }
 .znacznik { font-size: 12px; padding: 1px 7px; border-radius: 999px; background: var(--uwaga-tlo); color: var(--uwaga); }
 </style>
 </head>
@@ -362,6 +403,7 @@ tr.wylaczony td { opacity: .45; }
 
   {% if szacunek %}
     {% for o in szacunek.ostrzezenia %}<div class="kom uwaga">{{ o }}</div>{% endfor %}
+    {% for m in szacunek.mostki %}<div class="kom mostek"><b>⚠ Linia prosta:</b> {{ m.tekst }}</div>{% endfor %}
 
     {% if domyslny %}
       <div class="wynik">
@@ -370,6 +412,12 @@ tr.wylaczony td { opacity: .45; }
         · {{ (szacunek.prognozy[domyslny.kod] * kwh_na_m3) | liczba(0) }} kWh
         {% if cena %} · {{ (szacunek.prognozy[domyslny.kod] * cena) | liczba(2) }} zł{% endif %}</small>
       </div>
+      {% if szacunek.sumy.pole_mostki > 0 and domyslny.kod == 'A' %}
+        <div class="kom mostek">
+          W tym <b>≈ {{ (domyslny.wspolczynniki[0] * szacunek.sumy.pole_mostki) | liczba(1) }} m³</b>
+          z linii prostej przez przerwy w danych (szacunek), reszta z rzeczywistych odczytów.
+        </div>
+      {% endif %}
       <div class="modele">
         {% for m in modele if m.wspolczynniki and m.kod != domyslny.kod %}
           <span>Model {{ m.kod }}: <b>{{ szacunek.prognozy[m.kod] | liczba(1) }} m³</b></span>
@@ -381,7 +429,9 @@ tr.wylaczony td { opacity: .45; }
 
     <p class="slaby">
       Grzejnik pracował {{ szacunek.sumy.czas_pracy_h | liczba(1) }} h ·
-      pole {{ szacunek.sumy.pole | liczba(1) }} °C·h ·
+      pole {{ szacunek.sumy.pole | liczba(1) }} °C·h
+      {% if szacunek.sumy.czas_mostki_h > 0 %}(w tym linia prosta: {{ szacunek.sumy.czas_mostki_h | liczba(1) }} h,
+      {{ szacunek.sumy.pole_mostki | liczba(1) }} °C·h){% endif %} ·
       {{ szacunek.okresy | length }} okresów grzania ·
       Σ wzrost mieszkania {{ szacunek.sumy.wzrost_mieszkania | liczba(2) }} °C ·
       Σ czas {{ szacunek.sumy.czas_h | liczba(1) }} h ·
@@ -436,6 +486,8 @@ tr.wylaczony td { opacity: .45; }
     Grzejnik pracuje, gdy różnica grzejnik − kuchnia wynosi co najmniej 0,2 °C
     (przy wyłączonym kotle ok. −0,7 °C, bo grzejnik wisi przy zimnej ścianie).
     Pole = ∫ (grzejnik − kuchnia + 0,7 °C) dt po czasie pracy grzejnika, bez limitu czasu.
+    Przerwę w danych do {{ max_mostek_h }} h, gdy grzejnik pracował przed nią i po niej, wypełnia linia prosta
+    (zaznaczona jako szacunek); dłuższe przerwy są pomijane.
     Wzrost mieszkania = o ile podniosła się średnia temperatura mieszkania od początku okresu do szczytu
     (energia na nagrzanie domu, np. przy przygotowaniu na przyjazd).
   </p>
@@ -527,9 +579,10 @@ def home():
         if do <= od:
             blad = "Koniec zakresu musi być późniejszy niż początek."
         else:
-            okresy, sumy, ostrzezenia = cechy_zakresu(od, do)
+            okresy, sumy, ostrzezenia, mostki = cechy_zakresu(od, do)
             szacunek = {
                 "okresy": okresy,
+                "mostki": mostki,
                 "sumy": sumy,
                 "ostrzezenia": ostrzezenia,
                 "prognozy": {
@@ -551,6 +604,7 @@ def home():
         domyslny=domyslny,
         kwh_na_m3=KWH_NA_M3,
         cena=CENA_ZL_M3,
+        max_mostek_h=MAX_MOSTEK_H,
         blad=blad,
     )
 
