@@ -59,11 +59,11 @@ KROK_PRZESUNIECIA_H = 12
 DOMYSLNY_ZAKRES = "48h"
 ZAKRESY = {
     "2h": 2,
-    "6h": 6,
     "12h": 12,
     "24h": 24,
     "48h": 48,
     "7 dni": 7 * 24,
+    "Miesiąc": 30 * 24,
     "Cała historia": None,
 }
 STREFA = ZoneInfo("Europe/Warsaw")

@@ -3,7 +3,8 @@ Wykresy temperatury z archiwum Supabase w Apache ECharts.
 
 Te same dane co app_archive.py (z niego pochodzą funkcje odczytu),
 ale tylko cztery wykresy temperatury: czujniki w mieszkaniu,
-Jasionka (METAR), średnie i różnica średnich z sensor_aggregates.
+Jasionka (METAR), średnie i różnica średnich z sensor_aggregates
+(plus dodatnia różnica grzejnik − kuchnia z surowych odczytów).
 
 Wykresy (STYL_WYKRESOW, WYKRESY_HTML, WYKRESY_JS) i dane (dane_wykresow)
 są wspólne z wersją Streamlit (streamlit_app.py).
@@ -68,7 +69,7 @@ WYKRESY_HTML = """
 </div>
 
 <div class="chart-card">
-  <h3>↕️ Różnica temperatur — mieszkanie − Jasionka</h3>
+  <h3>↕️ Różnica temperatur — mieszkanie − Jasionka, grzejnik − kuchnia</h3>
   <div id="roznicaChart" class="chart-wrap"></div>
   <div id="roznicaInfo" class="small"></div>
 </div>
@@ -334,11 +335,11 @@ input[type="datetime-local"] {
 
   <span style="align-self: center; font-weight: 600; font-size: 14px; margin-left: 8px; margin-right: 4px;">Czas trwania:</span>
   <button class="btn" onclick="setRange(2, this)">2h</button>
-  <button class="btn" onclick="setRange(6, this)">6h</button>
   <button class="btn" onclick="setRange(12, this)">12h</button>
   <button class="btn" onclick="setRange(24, this)">24h</button>
   <button class="btn active" onclick="setRange(48, this)">48h</button>
   <button class="btn" onclick="setRange(7 * 24, this)">7 dni</button>
+  <button class="btn" onclick="setRange(30 * 24, this)">Miesiąc</button>
   <button class="btn" onclick="showAll(this)">Cała historia</button>
   <button class="btn przesun" onclick="przesunZakres(-1)" title="12 godzin wcześniej">◀ 12h</button>
   <button class="btn przesun" onclick="przesunZakres(1)" title="12 godzin później">12h ▶</button>
@@ -497,6 +498,7 @@ def dane_wykresow(od_ms, do_ms):
     historia_roznice, blad_roznic = app_archive.srednie_lub_blad(
         app_archive.ROZNICE, od_iso, do_iso
     )
+    historia_roznice.append(app_archive.roznica_grzejnik_kuchnia(rekordy))
     okresy_grzania, blad_grzania = app_archive.okresy_grzania_lub_blad(
         od_iso, do_iso
     )

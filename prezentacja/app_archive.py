@@ -70,6 +70,10 @@ ROZNICE = [
 # Czujnik przy grzejniku, dla którego wykrywane są okresy grzania
 # (tabela heating_periods, analityka/002_heating_periods.sql).
 GRZEJNIK_DEVICE_ID = "bf333171b6295a9253wx0y"
+# Czujnik odniesienia w kuchni (seria różnicy grzejnik − kuchnia).
+KUCHNIA_DEVICE_ID = "bf09f3b9302d16a74froza"
+# Jak długo odczyt Tuya jest ważny przy liczeniu różnicy (jak w analityce).
+MAX_WAZNOSC_ODCZYTU_MS = 15 * 60 * 1000
 
 HTML = """
 <!doctype html>
@@ -297,11 +301,11 @@ input[type="datetime-local"] {
 
   <span style="align-self: center; font-weight: 600; font-size: 14px; margin-left: 8px; margin-right: 4px;">Czas trwania:</span>
   <button class="btn" onclick="setRange(2, this)">2h</button>
-  <button class="btn" onclick="setRange(6, this)">6h</button>
   <button class="btn" onclick="setRange(12, this)">12h</button>
   <button class="btn" onclick="setRange(24, this)">24h</button>
   <button class="btn active" onclick="setRange(48, this)">48h</button>
   <button class="btn" onclick="setRange(7 * 24, this)">7 dni</button>
+  <button class="btn" onclick="setRange(30 * 24, this)">Miesiąc</button>
   <button class="btn" onclick="showAll(this)">Cała historia</button>
   <button class="btn przesun" onclick="przesunZakres(-1)" title="12 godzin wcześniej">◀ 12h</button>
   <button class="btn przesun" onclick="przesunZakres(1)" title="12 godzin później">12h ▶</button>
@@ -336,7 +340,7 @@ input[type="datetime-local"] {
     </div>
 
     <div class="chart-card">
-      <h3>↕️ Różnica temperatur — mieszkanie − Jasionka</h3>
+      <h3>↕️ Różnica temperatur — mieszkanie − Jasionka, grzejnik − kuchnia</h3>
       <div class="chart-wrap">
         <canvas id="roznicaChart"></canvas>
       </div>
@@ -1042,6 +1046,53 @@ def przygotuj_widok(rekordy, teraz):
     )
 
 
+def roznica_grzejnik_kuchnia(rekordy):
+    """
+    Seria różnicy "Temp Grzejnik" − "Temp Kuchnias" z surowych odczytów,
+    rysowana tylko tam, gdzie jest dodatnia. W każdej chwili odczytu
+    któregokolwiek z czujników bierze ostatni odczyt każdego z nich, ważny
+    najwyżej MAX_WAZNOSC_ODCZYTU_MS; różnica ≤ 0 lub brak ważnego odczytu
+    = przerwa w linii (y = null).
+    """
+    def odczyty(device_id):
+        return sorted(
+            (int(r["event_time_ms"]), float(r["value"]))
+            for r in rekordy
+            if r["device_id"] == device_id and r["code"] == "va_temperature"
+        )
+
+    grzejnik = odczyty(GRZEJNIK_DEVICE_ID)
+    kuchnia = odczyty(KUCHNIA_DEVICE_ID)
+
+    zdarzenia = sorted(
+        [(t, 0, v) for t, v in grzejnik] + [(t, 1, v) for t, v in kuchnia]
+    )
+    ostatni = [None, None]  # (czas, wartość) grzejnika i kuchni
+    punkty = []
+
+    for t, ktory, v in zdarzenia:
+        ostatni[ktory] = (t, v)
+
+        y = None
+        if all(o and t - o[0] <= MAX_WAZNOSC_ODCZYTU_MS for o in ostatni):
+            roznica = ostatni[0][1] - ostatni[1][1]
+            if roznica > 0:
+                y = round(roznica, 2)
+
+        # Kilka przerw z rzędu nic nie wnosi.
+        if y is None and (not punkty or punkty[-1]["y"] is None):
+            continue
+        punkty.append({"x": t, "y": y})
+
+    return {
+        "label": "Grzejnik − kuchnia (tylko dodatnia)",
+        "data": punkty,
+        "pointRadius": 0,
+        "borderWidth": 2,
+        "spanGaps": False,
+    }
+
+
 @app.route("/")
 def home():
     teraz = datetime.now(timezone.utc)
@@ -1071,6 +1122,7 @@ def home():
         historia_roznice, blad_roznic = srednie_lub_blad(
             ROZNICE, poczatek.isoformat()
         )
+        historia_roznice.append(roznica_grzejnik_kuchnia(rekordy))
         okresy_grzania, blad_grzania = okresy_grzania_lub_blad(
             poczatek.isoformat()
         )
@@ -1144,6 +1196,7 @@ def api_historia():
 
     historia_srednie, blad_srednich = srednie_lub_blad(SREDNIE, od_iso, do_iso)
     historia_roznice, blad_roznic = srednie_lub_blad(ROZNICE, od_iso, do_iso)
+    historia_roznice.append(roznica_grzejnik_kuchnia(rekordy))
     okresy_grzania, blad_grzania = okresy_grzania_lub_blad(od_iso, do_iso)
 
     if od_ms is None:
