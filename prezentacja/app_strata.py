@@ -8,8 +8,9 @@ fragment czasu i wybiera tryb:
         H = 1000 · E / (dT_sr · t + τ · ΔT_dom)   [W/K]
     E = (V_gaz − V_cwu) · GAZ_KWH_NA_M3 · η, V_gaz z licznika albo k · pole
     (k — model A z app_gaz.py, dopasowany do czystych pomiarów gas_calibration);
-  - licz τ — okres stygnięcia (piec nie grzeje): regresja godzinowa
-    i wersja prosta z początku i końca, po odcięciu N h początku.
+  - licz τ — okres stygnięcia (piec nie grzeje): τ dopasowane do krzywej
+    stygnięcia (najmniejszy błąd RMS względem pomiaru) i wersja prosta
+    z początku i końca, po odcięciu N h początku.
 
 Statystyki temperatur liczy Postgres (analityka/004_heat_loss.sql), gaz
 — funkcje app_gaz.py (praca_grzejnika). Aplikacja składa z nich wynik
@@ -47,7 +48,7 @@ NAZWY = {device_id: nazwa for nazwa, device_id in app_archive.DEVICES}
 # Parametry domyślne i progi (strata_ciepla/SPECYFIKACJA.md)
 # --------------------------------------------------
 
-TAU_DOMYSLNE_H = 130.0
+TAU_DOMYSLNE_H = 170.0
 ETA_DOMYSLNA = 0.9
 V_CWU_DOMYSLNE = 0.0
 CIECIE_DOMYSLNE_H = 8
@@ -77,6 +78,8 @@ TAU_LEPIEJ_T_H = 72
 TAU_MIN_LN = 0.25
 TAU_MIN_DT_KON = 3.0
 TAU_MIN_R2 = 0.9
+# Przedział, w którym dopasuj_tau_krzywej() szuka τ (domyślne wartości funkcji SQL).
+TAU_PRZESZUKIWANIE_H = (20, 1000)
 
 # Mnożnik k (model A) liczony z gas_calibration — trzymany chwilę w pamięci.
 K_WAZNOSC_S = 300
@@ -415,8 +418,7 @@ def licz_tau(od, do, n):
         r2k = glowny["r2_krzywej"]
         warunki.append(warunek(
             8, "Kontrola jakości (krzywa z modelu)",
-            f"R² = {liczba(r2k, 3)}, błąd RMS {liczba(glowny['rmse_krzywej'], 2)} K "
-            f"(R² regresji pochodnych: {liczba(glowny['r2'], 2)})",
+            f"R² = {liczba(r2k, 3)}, błąd RMS {liczba(glowny['rmse_krzywej'], 2)} K",
             f"R² ≥ {liczba(TAU_MIN_R2, 1)}",
             "ok" if r2k is not None and r2k >= TAU_MIN_R2 else "ostrzezenie",
             "Krzywa T_dom z modelu jednej stałej czasowej odbiega od pomiaru." if r2k is not None and r2k < TAU_MIN_R2 else "",
@@ -435,8 +437,16 @@ def licz_tau(od, do, n):
                 ))
         if not td:
             warunki.append(warunek(
-                10, "Wynik regresji", "—", "τ > 0", "blad",
-                "Regresja nie dała dodatniego τ (T_dom nie spada razem z różnicą dom − zewnątrz).",
+                11, "Dopasowanie krzywej", "—", "τ dopasowane", "blad",
+                "Za mało ważnych godzin po odcięciu, żeby dopasować krzywą.",
+            ))
+        elif glowny["na_granicy"]:
+            warunki.append(warunek(
+                11, "Dopasowanie krzywej", f"τ = {liczba(td, 0)} h",
+                f"wewnątrz przedziału {TAU_PRZESZUKIWANIE_H[0]}–{TAU_PRZESZUKIWANIE_H[1]} h",
+                "ostrzezenie",
+                "τ na granicy przeszukiwanego przedziału — najlepsze dopasowanie może leżeć poza nim "
+                "(np. T_dom prawie nie spada).",
             ))
 
     return {
@@ -555,18 +565,18 @@ WYNIK_HTML = """
       <small>wersja prosta: {{ gl.tau_proste | liczba(0) }} h · odcięte {{ r.n }} h</small></div>
   {% else %}
     <div class="wynik zly">Nie liczymy τ <small>— okres nie spełnia warunków oznaczonych jako błąd
-      {% if gl and gl.tau_dokladne %}(regresja dałaby {{ gl.tau_dokladne | liczba(0) }} h){% endif %}</small></div>
+      {% if gl and gl.tau_dokladne %}(dopasowanie dałoby {{ gl.tau_dokladne | liczba(0) }} h){% endif %}</small></div>
   {% endif %}
   <div class="kom info">Do trybu H τ nie przechodzi samo — w trybie H pole τ ma domyślnie {{ tau_domyslne | liczba(0) }} h.</div>
 
   <h3>Warianty odcięcia początku</h3>
   <table class="skladniki">
-    <tr><th>N</th><th class="l">t</th><th class="l">τ dokładne</th><th class="l">R² regresji</th><th class="l">R² krzywej</th>
+    <tr><th>N</th><th class="l">t</th><th class="l">τ dokładne</th><th class="l">RMS krzywej</th><th class="l">R² krzywej</th>
         <th class="l">τ proste</th><th class="l">dT_start</th><th class="l">dT_kon</th><th class="l">T_zew śr.</th></tr>
     {% for w in r.warianty %}
     <tr{% if w.n == r.n %} class="glowny"{% endif %}>
       <td>{{ w.n }} h</td><td class="l">{{ w.t_h | liczba(0) }} h</td>
-      <td class="l">{{ w.tau_dokladne | liczba(0) }} h</td><td class="l">{{ w.r2 | liczba(2) }}</td>
+      <td class="l">{{ w.tau_dokladne | liczba(0) }} h</td><td class="l">{{ w.rmse_krzywej | liczba(2) }} K</td>
       <td class="l">{{ w.r2_krzywej | liczba(3) }}</td>
       <td class="l">{{ w.tau_proste | liczba(0) }} h</td><td class="l">{{ w.dt_start | liczba(2) }} K</td>
       <td class="l">{{ w.dt_kon | liczba(2) }} K</td><td class="l">{{ w.t_zew_sr | liczba(2) }} °C</td>

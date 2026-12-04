@@ -83,7 +83,7 @@ różnica od razu pokazuje, że okres nie był ustalony.
 | `V_gaz` | pole „V_gaz z licznika [m³]”, gdy wpisane; inaczej szacunek `k · pole`: `pole` z `praca_grzejnika()` dla okresu, `k` z modelu A w `app_gaz.py` (`Σ zużycie / Σ pole` aktywnych pomiarów z `gas_calibration`). Przy wyniku widać źródło (licznik / szacunek); przy liczniku obok szacunek dla porównania |
 | `V_cwu` | parametr, domyślnie 0 (pusty dom) |
 | `η` | parametr, sprawność kotła, domyślnie 0,9 |
-| `τ` | parametr, domyślnie 130 h (w trybie τ — liczone) |
+| `τ` | parametr, domyślnie 170 h — spójne z pomiarami stygnięcia (w trybie τ — liczone) |
 
 Średnie ważone czasem jak w `agreguj_wazona_czasem()` (odczyt ważny do następnego, najdłużej
 15 min dla Tuya i 60 min dla METAR), liczone z surowych odczytów dla dokładnych granic okresu
@@ -122,7 +122,7 @@ Sens warunków:
 1–2. Pełne doby wyrównują cykl dobowy (słońce, noc, rytm domu).
 3. Przy małej różnicy temperatur błąd pomiaru i drobne zyski ciepła zjadają wynik.
 4. Temperatura w domu na końcu niewiele różna od tej na początku — ciepło nie poszło w mury
-   (z τ = 130 h dryf 0,5 K przy dT_sr = 15 K w 72 h daje 6%).
+   (z τ = 170 h dryf 0,5 K przy dT_sr = 15 K w 72 h daje 8%).
 5. Gdy na zewnątrz bywa cieplej niż w domu, dom zyskuje ciepło zamiast tracić.
 6. Po nagłej zmianie pogody mury jeszcze oddają albo chłoną ciepło (bezwładność), choć T_dom stoi.
 7. Bez gazu na ogrzewanie nie ma czego dzielić.
@@ -159,24 +159,24 @@ dT_kon   = T_dom_koniec − T_zew_sr
 
 `T_zew_sr` — średnia ważona czasem T_zew w okresie, `t` — długość okresu w godzinach.
 
-### Wersja dokładniejsza (szeregi czasowe, gdy T_zew się zmienia)
+### Wersja dokładniejsza (dopasowanie krzywej, gdy T_zew się zmienia)
 
-Najmniejsze kwadraty bez wyrazu wolnego po kolejnych krokach i, liczone na **średnich
-godzinowych** (ważonych czasem; surowe odczyty co kilka minut dają szum w pochodnej). Krok i =
-przejście ze średniej godziny i do i+1:
+Na **średnich godzinowych** (ważonych czasem) T_dom symulowana jest godzina po godzinie od
+zmierzonej T_dom na starcie (pierwsza ważna godzina po odcięciu N), ze zmierzoną T_zew:
 
 ```
-y_i = (T_dom_{i+1} − T_dom_i) / 1 h                          (tempo zmiany T_dom w kroku)
-x_i = ((T_dom_i − T_zew_i) + (T_dom_{i+1} − T_zew_{i+1})) / 2  (średnia z obu końców kroku)
-y_i = −(1/τ) · x_i   →   1/τ = −Σ(y_i · x_i) / Σ(x_i²)
+T_sym[i+1] = T_sym[i] − Δt/τ · (T_sym[i] − T_zew[i])        (Δt = 1 h; brak T_zew → ostatnia znana)
 ```
 
-Kontrola jakości: **krzywa z modelu** — T_dom symulowana godzina po godzinie od pomiaru na
-początku okresu (po odcięciu), z τ dokładnym i zmierzoną T_zew:
-`T_sym(h+1) = Tz + (T_sym(h) − Tz) · e^(−Δt/τ)`, Tz = średnia T_zew z obu końców godziny.
-R² krzywej (względem średniej T_dom) i błąd RMS [K]. R² regresji bez wyrazu wolnego jest
-pokazywany obok tylko informacyjnie (zob. *Uwagi z realizacji*). Do tego wykresy: T_dom zmierzona
-i z modelu oraz ln(T_dom − T_zew) z prostą o nachyleniu −1/τ.
+τ dokładne = τ minimalizujące błąd RMS krzywej względem zmierzonej T_dom w ważnych godzinach,
+szukane złotym podziałem w przedziale 20–1000 h (dokładność 0,01 h). Gdy wynik leży przy
+końcu przedziału — ostrzeżenie (najlepsze τ może być poza nim, np. gdy T_dom prawie nie spada).
+
+Dawna regresja pochodnych (y_i = ΔT_dom/Δt na x_i = T_dom − T_zew) odpadła: przy spadku rzędu
+0,05 K/h godzinowe pochodne to głównie szum czujników (R² ≈ 0,1 na prawdziwym stygnięciu).
+
+Kontrola jakości: R² krzywej z dopasowanym τ (względem średniej T_dom) i błąd RMS [K]. Do tego
+wykresy: T_dom zmierzona i z modelu oraz ln(T_dom − T_zew) z prostą o nachyleniu −1/τ.
 
 Obie wersje τ pokazywane obok siebie. **Wynikiem głównym jest wersja dokładna** (radzi sobie ze
 zmienną T_zew), prosta jest kontrolą; kontrola N = 6/8/12 dotyczy wersji dokładnej, warunki 5–6
@@ -200,7 +200,7 @@ Sens warunków:
 
 1. Każde grzanie zaniża tempo stygnięcia, więc τ wychodzi za duże.
 2. Mury nagrzane równo z powietrzem — inaczej stygnięcie miesza dwie stałe czasowe. Przy
-   τ ≈ 130 h mury potrzebują raczej 2 dób niż jednej.
+   τ ≈ 170 h mury potrzebują raczej 2 dób niż jednej.
 3. Gdy wynik zależy od długości odcięcia, szybka część (powietrze) jeszcze trwa.
 4–6. Przy krótkim okresie albo małym spadku ln(dT_start/dT_kon) jest bliski 0 i małe błędy
    pomiaru mocno zmieniają τ.
@@ -210,7 +210,7 @@ Sens warunków:
 Dawny warunek „brak dodatkowego ciepła” (pole „potwierdzam: pusty dom”) odpada — zgodnie
 z *Założeniami* innych źródeł ciepła nie ma.
 
-τ policzone w trybie τ nie jest zapisywane; w trybie H pole τ ma zawsze domyślnie 130 h
+τ policzone w trybie τ nie jest zapisywane; w trybie H pole τ ma zawsze domyślnie 170 h
 (użytkownik może wpisać wartość z trybu τ ręcznie).
 
 ## Aplikacja
@@ -222,16 +222,16 @@ z *Założeniami* innych źródeł ciepła nie ma.
   `gas_calibration`, więc używa klucza `service_role` (przez `app_gaz.py`).
 - Zaznaczenie fragmentu czasu na wykresie (ECharts `brush` po osi czasu), przyciągane do pełnych
   godzin; obok pola od–do do poprawienia ręcznie. Przełącznik **licz H / licz τ**.
-- Pola parametrów: τ (130 h), η (0,9), V_cwu (0), V_gaz z licznika (puste = szacunek) w trybie H;
+- Pola parametrów: τ (170 h), η (0,9), V_cwu (0), V_gaz z licznika (puste = szacunek) w trybie H;
   N (8 h) w trybie τ.
 - Wynik H: duże H z poprawką, obok mniejszym drukiem H bez poprawki; składniki (t, dT_sr,
   ΔT_dom, E, V_gaz, pole, k, V_cwu z dopiskiem „Pusty dom: V_cwu = 0”); tabela warunków z
   wartością, progiem i statusem (OK / dopisek / ostrzeżenie / błąd).
-- Wynik τ: obie wersje, τ dla N = 6/8/12, R² krzywej i regresji, wykresy krzywej z modelu
+- Wynik τ: obie wersje, τ dla N = 6/8/12, RMS i R² krzywej, wykresy krzywej z modelu
   i ln(T_dom − T_zew) z prostą, odcięty początek na szaro na wykresach, tabela warunków.
 - Wyniki liczone na żywo, nic nie jest zapisywane.
-- Statystyki z odczytów (całki, średnie, pokrycie, średnie godzinowe, regresja τ, krzywa
-  z modelu) w Postgresie — `analityka/004_heat_loss.sql`, funkcje `strata_ciepla_h()`
+- Statystyki z odczytów (całki, średnie, pokrycie, średnie godzinowe, dopasowanie τ do
+  krzywej z modelu) w Postgresie — `analityka/004_heat_loss.sql`, funkcje `strata_ciepla_h()`
   i `strata_ciepla_tau()` wołane przez `rpc()`. Python dokłada gaz (`k` tym samym kodem co model A
   w `app_gaz.py`, `praca_grzejnika()` przez `app_gaz.cechy_zakresu()`), liczy z kilku liczb H
   i porównuje wartości z progami warunków (progi to stałe na początku `app_strata.py`).
@@ -241,7 +241,8 @@ z *Założeniami* innych źródeł ciepła nie ma.
 1. Pełne doby: bez automatycznego zaokrąglania, tylko ostrzeżenie (warunek H 2).
 2. V_gaz: szacunek `k · pole`; H dziedziczy błąd k (TODO 1).
 3. V_cwu: domyślnie 0 z dopiskiem „Pusty dom: V_cwu = 0”.
-4. τ w trybie H: parametr, domyślnie 130 h.
+4. τ w trybie H: parametr, domyślnie 170 h (pierwotnie 130 h; zmienione, żeby było spójne
+   z pomiarami stygnięcia — na H wpływa mało, poprawka jest mała).
 5. η: parametr, domyślnie 0,9.
 6. Innych źródeł ciepła nie ma.
 7. T_dom: średnia grupy `mieszkanie`; strych = „zewnątrz” (TODO 2).
@@ -250,7 +251,8 @@ z *Założeniami* innych źródeł ciepła nie ma.
 10. Odcięcie początku stygnięcia: N = 8 h (zmienialne), na szaro; kontrola N = 6 / 12, próg 15%.
 11. Stała temperatura przed stygnięciem: 48 h, rozrzut ≤ 1 K; tylko 24 h → dopisek; gorzej →
     ostrzeżenie.
-12. Krok w wersji dokładnej: x_i = średnia z obu końców kroku.
+12. Krok w wersji dokładnej: x_i = średnia z obu końców kroku (nieaktualne — wersja dokładna
+    to teraz dopasowanie krzywej, Uwagi z realizacji 1).
 13. Tryb wybiera użytkownik przełącznikiem „licz H / licz τ” (TODO 4).
 14. T_dom na granicy: średnia z okna ± 1,5 h (stała w aplikacji); zaznaczenie przyciągane do
     pełnych godzin; pełne doby z tolerancją ± 1 h według godziny lokalnej; błąd tylko przy t < 24 h.
@@ -262,13 +264,12 @@ z *Założeniami* innych źródeł ciepła nie ma.
 
 ## Uwagi z realizacji
 
-1. **Kontrola jakości τ (warunek 8) — R² krzywej zamiast R² regresji.** Na prawdziwym stygnięciu
-   (5.11 08:00 – 9.11 06:00, piec wyłączony) R² regresji pochodnych wyszło 0,09: godzinowe zmiany
-   T_dom są małe (ok. −0,07 K/h), a słońce co popołudnie podnosi T_dom o 1–1,5 K, więc pochodne
-   toną w szumie, choć samo τ wychodzi sensownie (154 h, wersja prosta 144 h). Próg 0,9 nie
-   byłby nigdy spełniony. Warunek 8 sprawdza więc zgodność krzywej z modelu z pomiarem
-   (ten sam okres: R² = 0,87, błąd RMS 0,6 K); R² regresji jest pokazywany obok informacyjnie.
-2. Krok regresji przy krótszej ostatniej godzinie: Δt = odległość środków obu godzin.
+1. **Wersja dokładna τ — dopasowanie krzywej zamiast regresji pochodnych.** Na prawdziwym
+   stygnięciu (5.11 08:00 – 9.11 06:00, piec wyłączony) R² regresji pochodnych wyszło 0,09:
+   godzinowe zmiany T_dom są małe (ok. −0,05…−0,07 K/h), a słońce co popołudnie podnosi T_dom
+   o 1–1,5 K. Teraz τ jest dopasowywane do krzywej (ten sam okres, N = 8: τ = 149 h, R² krzywej
+   0,87, błąd RMS 0,6 K; wersja prosta 144 h), a warunek 8 sprawdza R² tej krzywej.
+2. Δt w kroku przy krótszej ostatniej godzinie = odległość środków obu godzin.
 3. Na wykresie ln(T_dom − T_zew) przy zmiennej T_zew punkty mocno falują (dobowy cykl T_zew,
    T_dom za nim nie nadąża) — prosta o nachyleniu −1/τ jest tam orientacyjna; lepiej ocenia model
    wykres krzywej.
@@ -279,7 +280,7 @@ z *Założeniami* innych źródeł ciepła nie ma.
 2. Opcjonalna seria T_piw (czujnik w piwnicy, dojdzie później). Docelowo model
    `P = H_zew · (T_dom − T_zew) + H_piw · (T_dom − T_piw)`. Dwóch niewiadomych nie da się
    wyznaczyć z jednego okresu — to regresja po wielu zapisanych okresach H (wymaga TODO 3).
-   W trybie τ analogicznie regresja z dwiema zmiennymi:
+   W trybie τ analogicznie dopasowanie krzywej z dwoma parametrami (a, b):
    `dT_dom/dt = −a · (T_dom − T_zew) − b · (T_dom − T_piw)`.
 3. Zapisywać policzone okresy (historia, średnie H z wielu okresów), przy każdym okresie średnią
    prędkość wiatru i zachmurzenie z METAR oraz źródło gazu (licznik / szacunek); do mediany τ

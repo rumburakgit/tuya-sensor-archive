@@ -113,8 +113,8 @@ Wykresy temperatury jak w `app_echarts.py`; na wykresie **Temperatura** zaznacza
 
 - **licz H** (okres ustalony, piec grzeje): `H = 1000 · E / (dT_sr · t + τ · ΔT_dom)` W/K, obok mniejszym drukiem
   H bez poprawki na mury. Gaz z pola „V_gaz z licznika”, a gdy puste — szacunek `k · pole` z `app_gaz.py` (model A).
-  Parametry τ (130 h), η (0,9), V_cwu (0, pusty dom).
-- **licz τ** (stygnięcie, piec nie grzeje): regresja na średnich godzinowych i wersja prosta, po odcięciu N h
+  Parametry τ (170 h), η (0,9), V_cwu (0, pusty dom).
+- **licz τ** (stygnięcie, piec nie grzeje): τ dopasowane do krzywej stygnięcia (najmniejszy błąd RMS, średnie godzinowe) i wersja prosta, po odcięciu N h
   początku (domyślnie 8, na szaro); kontrolnie τ dla N = 6 i 12; wykresy krzywej z modelu i ln(T_dom − T_zew).
 
 Pod wynikiem tabela warunków z wartością, progiem i statusem (OK / dopisek / ostrzeżenie / błąd).
