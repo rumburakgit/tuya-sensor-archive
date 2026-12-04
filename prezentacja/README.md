@@ -116,7 +116,7 @@ Wykresy temperatury jak w `app_echarts.py`; na wykresie **Temperatura** zaznacza
   Parametry τ (170 h), η (0,9), V_cwu (0, pusty dom).
 - **licz τ** (stygnięcie, piec nie grzeje): τ i temperatura startowa dopasowane do krzywej stygnięcia (najmniejszy błąd RMS, średnie godzinowe)
   i wersja prosta, dla odcięcia N = 6/8/12/18/24 h początku; N główne (na szaro) = najmniejsze, od którego τ się
-  stabilizuje (≤ 5%), albo wybrane ręcznie; wykresy krzywej z modelu i ln(T_dom − T_zew).
+  stabilizuje (≤ 5% względem kolejnego i największego N), albo wybrane ręcznie; obok τ zakres ze wszystkich wariantów; wykresy krzywej z modelu i ln(T_dom − T_zew).
 
 Pod wynikiem tabela warunków z wartością, progiem i statusem (OK / dopisek / ostrzeżenie / błąd).
 Opis: `strata_ciepla/SPECYFIKACJA.md`.

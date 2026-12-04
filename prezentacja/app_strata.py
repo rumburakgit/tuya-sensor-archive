@@ -76,6 +76,11 @@ TAU_MAX_ROZRZUT_PRZED = 1.0
 # τ stabilne: zmiana względem kolejnego wariantu N co najwyżej tyle.
 TAU_PROG_STABILIZACJI = 0.05
 TAU_MAX_ROZNICA_WERSJI = 0.15
+# Rozbieżność wersji to ostrzeżenie tylko przy stabilnej T_zew
+# (odchylenie standardowe średnich godzinowych T_zew po odcięciu).
+TAU_MAX_ODCH_T_ZEW = 2.0
+# Dopasowane T_start a zmierzona T_dom w pierwszej godzinie po odcięciu.
+TAU_MAX_ROZNICA_STARTU = 0.5
 TAU_MIN_T_H = 48
 TAU_LEPIEJ_T_H = 72
 TAU_MIN_LN = 0.25
@@ -321,24 +326,36 @@ def licz_h(od, do, tau, eta, v_cwu, v_licznik):
 # Tryb τ
 # --------------------------------------------------
 
+def kandydaci_ciecia(warianty):
+    """Warianty odcięcia z τ i co najmniej TAU_MIN_T_H h danych po odcięciu."""
+    return [w for w in warianty if w["tau_dokladne"] and w["t_h"] >= TAU_MIN_T_H]
+
+
 def wybierz_ciecie(warianty):
     """
-    N główne: najmniejsze N, od którego τ się stabilizuje (zmiana względem
-    kolejnego wariantu ≤ TAU_PROG_STABILIZACJI). Brane pod uwagę tylko warianty
-    z τ i co najmniej TAU_MIN_T_H h danych po odcięciu. Bez stabilizacji —
-    największe takie N. Zwraca (n, stabilne, zmiany [(n1, n2, zmiana)]).
+    N główne: najmniejsze N, od którego τ się stabilizuje — zmiana τ względem
+    kolejnego wariantu i względem wariantu z największym N obie
+    ≤ TAU_PROG_STABILIZACJI. Brane pod uwagę tylko kandydaci_ciecia(). Bez
+    stabilizacji — największe takie N.
+    Zwraca (n, stabilne, zmiany [(n, do_kolejnego, do_ostatniego)]).
     """
-    kandydaci = [w for w in warianty if w["tau_dokladne"] and w["t_h"] >= TAU_MIN_T_H]
+    kandydaci = kandydaci_ciecia(warianty)
+    if not kandydaci:
+        return (warianty[0]["n"] if warianty else CIECIA_H[0]), False, []
+
+    ostatni = kandydaci[-1]["tau_dokladne"]
     zmiany = [
-        (a["n"], b["n"], abs(b["tau_dokladne"] - a["tau_dokladne"]) / a["tau_dokladne"])
+        (
+            a["n"],
+            abs(b["tau_dokladne"] - a["tau_dokladne"]) / a["tau_dokladne"],
+            abs(ostatni - a["tau_dokladne"]) / ostatni,
+        )
         for a, b in zip(kandydaci, kandydaci[1:])
     ]
-    for n1, _, zmiana in zmiany:
-        if zmiana <= TAU_PROG_STABILIZACJI:
-            return n1, True, zmiany
-    if kandydaci:
-        return kandydaci[-1]["n"], False, zmiany
-    return (warianty[0]["n"] if warianty else CIECIA_H[0]), False, zmiany
+    for n, do_kolejnego, do_ostatniego in zmiany:
+        if max(do_kolejnego, do_ostatniego) <= TAU_PROG_STABILIZACJI:
+            return n, True, zmiany
+    return kandydaci[-1]["n"], False, zmiany
 
 
 def licz_tau(od, do, n_reczne=None):
@@ -396,9 +413,15 @@ def licz_tau(od, do, n_reczne=None):
     if stabilne:
         status3 = "ok"
         opis3 = f"τ stabilne od N = {n_stab} h."
-    elif not any(w["tau_dokladne"] and w["t_h"] >= TAU_MIN_T_H for w in stat["warianty"]):
+    elif not kandydaci_ciecia(stat["warianty"]):
         status3 = "ostrzezenie"
         opis3 = f"Żaden wariant nie ma τ i ≥ {TAU_MIN_T_H} h danych po odcięciu."
+    elif not zmiany:
+        status3 = "ostrzezenie"
+        opis3 = (
+            f"Tylko jeden wariant ma ≥ {TAU_MIN_T_H} h danych po odcięciu (N = {n_stab} h) — "
+            "stabilizacji nie da się ocenić; zaznacz dłuższe stygnięcie."
+        )
     else:
         status3 = "ostrzezenie"
         opis3 = (
@@ -409,11 +432,12 @@ def licz_tau(od, do, n_reczne=None):
         opis3 += f" N główne wybrane ręcznie: {n_reczne} h."
     warunki.append(warunek(
         3, "Stabilizacja τ",
-        ", ".join(
-            f"{n1}→{n2}: {liczba(100 * zm, 1)}%" for n1, n2, zm in zmiany
+        "; ".join(
+            f"N={n1}: {liczba(100 * do_kol, 1)}% / {liczba(100 * do_ost, 1)}%"
+            for n1, do_kol, do_ost in zmiany
         ) or "za mało wariantów z τ",
-        f"zmiana τ względem kolejnego N ≤ {procent(TAU_PROG_STABILIZACJI)} "
-        f"(warianty z ≥ {TAU_MIN_T_H} h po odcięciu)",
+        f"zmiana τ względem kolejnego N / względem największego N — obie ≤ "
+        f"{procent(TAU_PROG_STABILIZACJI)} (warianty z ≥ {TAU_MIN_T_H} h po odcięciu)",
         status3, opis3,
     ))
 
@@ -466,18 +490,38 @@ def licz_tau(od, do, n_reczne=None):
         if tp and td:
             roznica_wersji = abs(tp - td) / td
             if roznica_wersji > TAU_MAX_ROZNICA_WERSJI:
+                # Wersja prosta zakłada stałą T_zew — rozbieżność coś znaczy
+                # tylko przy stabilnej T_zew.
+                odch = glowny["odch_t_zew"]
+                stabilna = odch is not None and odch <= TAU_MAX_ODCH_T_ZEW
                 warunki.append(warunek(
-                    10, "Zgodność wersji prostej i dokładnej", procent(roznica_wersji),
-                    f"≤ {procent(TAU_MAX_ROZNICA_WERSJI)}", "ostrzezenie",
+                    10, "Zgodność wersji prostej i dokładnej",
+                    f"{procent(roznica_wersji)} (odch. std. T_zew {liczba(odch, 1)} K)",
+                    f"≤ {procent(TAU_MAX_ROZNICA_WERSJI)}, gdy odch. std. średnich godzinowych "
+                    f"T_zew ≤ {liczba(TAU_MAX_ODCH_T_ZEW, 0)} K",
+                    "ostrzezenie" if stabilna else "dopisek",
+                    "" if stabilna else "Wersja prosta niewiarygodna przy zmiennej T_zew.",
                 ))
+        if td and glowny["t_start_krzywej"] is not None and glowny["t_dom_pierwsza"] is not None:
+            roznica_startu = glowny["t_start_krzywej"] - glowny["t_dom_pierwsza"]
+            zgodny = abs(roznica_startu) <= TAU_MAX_ROZNICA_STARTU
+            warunki.append(warunek(
+                11, "Start krzywej",
+                f"T_start {liczba(glowny['t_start_krzywej'], 2)} °C − zmierzona "
+                f"{liczba(glowny['t_dom_pierwsza'], 2)} °C = {liczba(roznica_startu, 2)} K",
+                f"|różnica| ≤ {liczba(TAU_MAX_ROZNICA_STARTU, 1)} K (pierwsza godzina po odcięciu)",
+                "ok" if zgodny else "ostrzezenie",
+                "" if zgodny else "Krzywa z modelu startuje daleko od pomiaru — na początku "
+                "okresu jeszcze trwa szybkie stygnięcie albo odczyt na starcie jest zaburzony.",
+            ))
         if not td:
             warunki.append(warunek(
-                11, "Dopasowanie krzywej", "—", "τ dopasowane", "blad",
+                12, "Dopasowanie krzywej", "—", "τ dopasowane", "blad",
                 "Za mało ważnych godzin po odcięciu, żeby dopasować krzywą.",
             ))
         elif glowny["na_granicy"]:
             warunki.append(warunek(
-                11, "Dopasowanie krzywej", f"τ = {liczba(td, 0)} h",
+                12, "Dopasowanie krzywej", f"τ = {liczba(td, 0)} h",
                 f"wewnątrz przedziału {TAU_PRZESZUKIWANIE_H[0]}–{TAU_PRZESZUKIWANIE_H[1]} h",
                 "ostrzezenie",
                 "τ na granicy przeszukiwanego przedziału — najlepsze dopasowanie może leżeć poza nim "
@@ -491,6 +535,11 @@ def licz_tau(od, do, n_reczne=None):
         "glowny": glowny,
         "warianty": [warianty[c] for c in ciecia if c in warianty],
         "n": n,
+        "zakres": (
+            (min(w["tau_dokladne"] for w in kandydaci_ciecia(stat["warianty"])),
+             max(w["tau_dokladne"] for w in kandydaci_ciecia(stat["warianty"])))
+            if kandydaci_ciecia(stat["warianty"]) else None
+        ),
         "blad": any(w["status"] == "blad" for w in warunki),
         "wykres": wykres_tau(godziny, glowny, od, n),
     }
@@ -596,7 +645,8 @@ WYNIK_HTML = """
 {% else %}
   {% set gl = r.glowny %}
   {% if gl and not r.blad %}
-    <div class="wynik">τ = {{ gl.tau_dokladne | liczba(0) }} h
+    <div class="wynik">τ = {{ gl.tau_dokladne | liczba(0) }} h{% if r.zakres %},
+      <span class="zakres">zakres {{ r.zakres[0] | liczba(0) }}–{{ r.zakres[1] | liczba(0) }} h</span>{% endif %}
       <small>wersja prosta: {{ gl.tau_proste | liczba(0) }} h · odcięte {{ r.n }} h
       · T_start z dopasowania {{ gl.t_start_krzywej | liczba(2) }} °C</small></div>
   {% else %}
@@ -657,6 +707,7 @@ h3 { margin: 18px 0 8px; }
 .tryb-h, .tryb-tau { display: contents; }
 body.tau .tryb-h, body.h .tryb-tau { display: none; }
 .wynik { font-size: 32px; font-weight: 700; margin: 4px 0 10px; }
+.wynik .zakres { font-size: 20px; font-weight: 500; color: #475569; }
 .wynik small { font-size: 15px; font-weight: 500; color: #64748b; margin-left: 8px; }
 .wynik.zly { color: #991b1b; font-size: 22px; }
 .kom { padding: 8px 12px; border-radius: 8px; margin: 6px 0; font-size: 14px; }

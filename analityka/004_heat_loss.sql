@@ -648,6 +648,9 @@ $$;
 --     r2_krzywej, krzywa       zgodność krzywej z modelu z pomiarem: R² względem
 --                              średniej T_dom, krzywa = [[h, T_sym], ...]
 --     godziny_wazne, godziny_cieplej  godziny, w których T_zew >= T_dom
+--     odch_t_zew               odchylenie standardowe średnich godzinowych T_zew
+--                              (ważne godziny po odcięciu)
+--     t_dom_pierwsza           zmierzona T_dom w pierwszej ważnej godzinie po odcięciu
 create or replace function public.strata_ciepla_tau(
     p_od timestamptz,
     p_do timestamptz,
@@ -739,7 +742,9 @@ begin
         select
             c.n,
             count(*) filter (where g.wazna) as godziny_wazne,
-            count(*) filter (where g.wazna and g.t_zew >= g.t_dom) as godziny_cieplej
+            count(*) filter (where g.wazna and g.t_zew >= g.t_dom) as godziny_cieplej,
+            stddev_samp(g.t_zew) filter (where g.wazna) as odch_t_zew,
+            (array_agg(g.t_dom order by g.h) filter (where g.wazna))[1] as t_dom_pierwsza
         from ciecia c
         left join godz g on g.h >= c.n
         group by c.n
@@ -759,7 +764,9 @@ begin
             f.punkty,
             f.na_granicy,
             gw.godziny_wazne,
-            gw.godziny_cieplej
+            gw.godziny_cieplej,
+            gw.odch_t_zew,
+            gw.t_dom_pierwsza
         from ciecia c
         left join granice gs on gs.n = c.n
         left join granice gk on gk.n is null
@@ -785,7 +792,9 @@ begin
         'punkty', w.punkty,
         'na_granicy', w.na_granicy,
         'godziny_wazne', w.godziny_wazne,
-        'godziny_cieplej', w.godziny_cieplej
+        'godziny_cieplej', w.godziny_cieplej,
+        'odch_t_zew', w.odch_t_zew,
+        't_dom_pierwsza', w.t_dom_pierwsza
     ) order by w.n), '[]'::jsonb)
     into v_warianty
     from warianty w;
