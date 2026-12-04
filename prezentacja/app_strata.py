@@ -8,9 +8,10 @@ fragment czasu i wybiera tryb:
         H = 1000 · E / (dT_sr · t + τ · ΔT_dom)   [W/K]
     E = (V_gaz − V_cwu) · GAZ_KWH_NA_M3 · η, V_gaz z licznika albo k · pole
     (k — model A z app_gaz.py, dopasowany do czystych pomiarów gas_calibration);
-  - licz τ — okres stygnięcia (piec nie grzeje): τ dopasowane do krzywej
-    stygnięcia (najmniejszy błąd RMS względem pomiaru) i wersja prosta
-    z początku i końca, po odcięciu N h początku.
+  - licz τ — okres stygnięcia (piec nie grzeje): τ i temperatura startowa
+    dopasowane do krzywej stygnięcia (najmniejszy błąd RMS względem pomiaru)
+    i wersja prosta z początku i końca, dla odcięcia N = 6/8/12/18/24 h
+    początku; N główne = najmniejsze, od którego τ się stabilizuje.
 
 Statystyki temperatur liczy Postgres (analityka/004_heat_loss.sql), gaz
 — funkcje app_gaz.py (praca_grzejnika). Aplikacja składa z nich wynik
@@ -51,8 +52,9 @@ NAZWY = {device_id: nazwa for nazwa, device_id in app_archive.DEVICES}
 TAU_DOMYSLNE_H = 170.0
 ETA_DOMYSLNA = 0.9
 V_CWU_DOMYSLNE = 0.0
-CIECIE_DOMYSLNE_H = 8
-CIECIA_KONTROLNE_H = (6, 12)
+# Warianty odcięcia początku stygnięcia [h]. N główne wybierane samo:
+# najmniejsze N, od którego τ się stabilizuje (wybierz_ciecie()).
+CIECIA_H = (6, 8, 12, 18, 24)
 
 # T_dom na granicy okresu: średnia z okna granica ± OKNO_GRANICY_H.
 OKNO_GRANICY_H = 1.5
@@ -71,7 +73,8 @@ H_MAX_ZMIANA_POGODY = 4.0
 
 TAU_PRZED_H = 48
 TAU_MAX_ROZRZUT_PRZED = 1.0
-TAU_MAX_ROZNICA_CIEC = 0.15
+# τ stabilne: zmiana względem kolejnego wariantu N co najwyżej tyle.
+TAU_PROG_STABILIZACJI = 0.05
 TAU_MAX_ROZNICA_WERSJI = 0.15
 TAU_MIN_T_H = 48
 TAU_LEPIEJ_T_H = 72
@@ -318,8 +321,29 @@ def licz_h(od, do, tau, eta, v_cwu, v_licznik):
 # Tryb τ
 # --------------------------------------------------
 
-def licz_tau(od, do, n):
-    ciecia = sorted({n, *CIECIA_KONTROLNE_H})
+def wybierz_ciecie(warianty):
+    """
+    N główne: najmniejsze N, od którego τ się stabilizuje (zmiana względem
+    kolejnego wariantu ≤ TAU_PROG_STABILIZACJI). Brane pod uwagę tylko warianty
+    z τ i co najmniej TAU_MIN_T_H h danych po odcięciu. Bez stabilizacji —
+    największe takie N. Zwraca (n, stabilne, zmiany [(n1, n2, zmiana)]).
+    """
+    kandydaci = [w for w in warianty if w["tau_dokladne"] and w["t_h"] >= TAU_MIN_T_H]
+    zmiany = [
+        (a["n"], b["n"], abs(b["tau_dokladne"] - a["tau_dokladne"]) / a["tau_dokladne"])
+        for a, b in zip(kandydaci, kandydaci[1:])
+    ]
+    for n1, _, zmiana in zmiany:
+        if zmiana <= TAU_PROG_STABILIZACJI:
+            return n1, True, zmiany
+    if kandydaci:
+        return kandydaci[-1]["n"], False, zmiany
+    return (warianty[0]["n"] if warianty else CIECIA_H[0]), False, zmiany
+
+
+def licz_tau(od, do, n_reczne=None):
+    """n_reczne = None — N główne wybierane samo (wybierz_ciecie)."""
+    ciecia = sorted({*CIECIA_H, *([n_reczne] if n_reczne is not None else [])})
     stat = supabase.rpc("strata_ciepla_tau", {
         "p_od": od.isoformat(),
         "p_do": do.isoformat(),
@@ -330,6 +354,8 @@ def licz_tau(od, do, n):
     }).execute().data
 
     warianty = {w["n"]: w for w in stat["warianty"]}
+    n_stab, stabilne, zmiany = wybierz_ciecie(stat["warianty"])
+    n = n_reczne if n_reczne is not None else n_stab
     glowny = warianty.get(n)
     godziny = stat["godziny"]
 
@@ -367,18 +393,27 @@ def licz_tau(od, do, n):
         status2, opis2,
     ))
 
-    taus = {c: warianty[c]["tau_dokladne"] for c in ciecia if c in warianty}
-    tau_glowne = glowny["tau_dokladne"] if glowny else None
-    if tau_glowne and len(taus) == len(ciecia) and all(taus.values()):
-        roznica = (max(taus.values()) - min(taus.values())) / tau_glowne
-        status3 = "ok" if roznica <= TAU_MAX_ROZNICA_CIEC else "ostrzezenie"
-        opis3 = "" if status3 == "ok" else "Widać dwie stałe czasowe, odetnij więcej."
+    if stabilne:
+        status3 = "ok"
+        opis3 = f"τ stabilne od N = {n_stab} h."
+    elif not any(w["tau_dokladne"] and w["t_h"] >= TAU_MIN_T_H for w in stat["warianty"]):
+        status3 = "ostrzezenie"
+        opis3 = f"Żaden wariant nie ma τ i ≥ {TAU_MIN_T_H} h danych po odcięciu."
     else:
-        roznica, status3, opis3 = None, "ostrzezenie", "Nie dla wszystkich cięć da się policzyć τ."
+        status3 = "ostrzezenie"
+        opis3 = (
+            f"Brak stabilizacji — wzięto największe N z ≥ {TAU_MIN_T_H} h danych po odcięciu "
+            f"(N = {n_stab} h). Widać dwie stałe czasowe: zaznacz dłuższe stygnięcie."
+        )
+    if n_reczne is not None:
+        opis3 += f" N główne wybrane ręcznie: {n_reczne} h."
     warunki.append(warunek(
-        3, "Jedna stała czasowa",
-        ", ".join(f"N={c}: {liczba(t, 0)} h" for c, t in taus.items()) + f" → {procent(roznica)}",
-        f"τ dla N = {', '.join(map(str, ciecia))} różni się o ≤ {procent(TAU_MAX_ROZNICA_CIEC)}",
+        3, "Stabilizacja τ",
+        ", ".join(
+            f"{n1}→{n2}: {liczba(100 * zm, 1)}%" for n1, n2, zm in zmiany
+        ) or "za mało wariantów z τ",
+        f"zmiana τ względem kolejnego N ≤ {procent(TAU_PROG_STABILIZACJI)} "
+        f"(warianty z ≥ {TAU_MIN_T_H} h po odcięciu)",
         status3, opis3,
     ))
 
@@ -562,7 +597,8 @@ WYNIK_HTML = """
   {% set gl = r.glowny %}
   {% if gl and not r.blad %}
     <div class="wynik">τ = {{ gl.tau_dokladne | liczba(0) }} h
-      <small>wersja prosta: {{ gl.tau_proste | liczba(0) }} h · odcięte {{ r.n }} h</small></div>
+      <small>wersja prosta: {{ gl.tau_proste | liczba(0) }} h · odcięte {{ r.n }} h
+      · T_start z dopasowania {{ gl.t_start_krzywej | liczba(2) }} °C</small></div>
   {% else %}
     <div class="wynik zly">Nie liczymy τ <small>— okres nie spełnia warunków oznaczonych jako błąd
       {% if gl and gl.tau_dokladne %}(dopasowanie dałoby {{ gl.tau_dokladne | liczba(0) }} h){% endif %}</small></div>
@@ -571,12 +607,13 @@ WYNIK_HTML = """
 
   <h3>Warianty odcięcia początku</h3>
   <table class="skladniki">
-    <tr><th>N</th><th class="l">t</th><th class="l">τ dokładne</th><th class="l">RMS krzywej</th><th class="l">R² krzywej</th>
+    <tr><th>N</th><th class="l">t</th><th class="l">τ dokładne</th><th class="l">T_start</th><th class="l">RMS krzywej</th><th class="l">R² krzywej</th>
         <th class="l">τ proste</th><th class="l">dT_start</th><th class="l">dT_kon</th><th class="l">T_zew śr.</th></tr>
     {% for w in r.warianty %}
     <tr{% if w.n == r.n %} class="glowny"{% endif %}>
       <td>{{ w.n }} h</td><td class="l">{{ w.t_h | liczba(0) }} h</td>
-      <td class="l">{{ w.tau_dokladne | liczba(0) }} h</td><td class="l">{{ w.rmse_krzywej | liczba(2) }} K</td>
+      <td class="l">{{ w.tau_dokladne | liczba(0) }} h</td><td class="l">{{ w.t_start_krzywej | liczba(2) }} °C</td>
+      <td class="l">{{ w.rmse_krzywej | liczba(2) }} K</td>
       <td class="l">{{ w.r2_krzywej | liczba(3) }}</td>
       <td class="l">{{ w.tau_proste | liczba(0) }} h</td><td class="l">{{ w.dt_start | liczba(2) }} K</td>
       <td class="l">{{ w.dt_kon | liczba(2) }} K</td><td class="l">{{ w.t_zew_sr | liczba(2) }} °C</td>
@@ -611,6 +648,7 @@ h3 { margin: 18px 0 8px; }
 .btn.active, .btn.glowny { background: #2563eb; color: white; border-color: #2563eb; }
 .pole { display: flex; align-items: center; gap: 6px; background: white; padding: 4px 10px;
         border-radius: 8px; border: 1px solid #cbd5e1; font-size: 14px; }
+.pole select { border: none; font: inherit; font-size: 14px; background: none; color: #1e293b; }
 .pole input { border: none; font: inherit; font-size: 14px; outline: none; color: #1e293b; }
 .pole input[type=number] { width: 80px; }
 .etykieta { font-weight: 600; font-size: 14px; }
@@ -671,7 +709,11 @@ tr.glowny td { font-weight: 600; background: #eff6ff; }
       <label class="pole">V_gaz z licznika [m³] <input type="number" id="vLicznik" placeholder="szacunek k · pole" min="0" step="0.001" style="width: 150px" onchange="przelicz()"></label>
     </span>
     <span class="tryb-tau">
-      <label class="pole">odciąć N [h] <input type="number" id="ciecie" value="{{ ciecie }}" min="0" max="48" step="1" onchange="przelicz()"></label>
+      <label class="pole">N główne
+        <select id="ciecie" onchange="przelicz()">
+          <option value="">auto (stabilizacja τ)</option>
+          {% for n in ciecia %}<option value="{{ n }}">{{ n }} h</option>{% endfor %}
+        </select></label>
     </span>
     <button class="btn glowny" onclick="przelicz()">Licz</button>
   </div>
@@ -848,7 +890,8 @@ async function przelicz() {
     status.textContent = 'Zaznacz fragment czasu na wykresie temperatury.';
     return;
   }
-  zaznaczenie.ciecie = Number(document.getElementById('ciecie').value) || 0;
+  // Odcięty początek (tryb τ) przychodzi z odpowiedzią — N główne wybiera serwer.
+  zaznaczenie.ciecie = 0;
   rysujZaznaczenie();
   if (zaznaczenie.do <= zaznaczenie.od) {
     status.textContent = 'Koniec zaznaczenia musi być po początku.';
@@ -874,6 +917,8 @@ async function przelicz() {
     if (!odp.ok) throw new Error(dane.blad || odp.status);
     status.textContent = '';
     wynik.innerHTML = dane.html;
+    zaznaczenie.ciecie = dane.ciecie || 0;
+    rysujZaznaczenie();
     pokazWykresyTau(dane.wykres);
   } catch (exc) {
     if (moj !== nrWyniku) return;
@@ -948,7 +993,7 @@ def home():
         tau=f"{TAU_DOMYSLNE_H:g}",
         eta=f"{ETA_DOMYSLNA:g}",
         v_cwu=f"{V_CWU_DOMYSLNE:g}",
-        ciecie=CIECIE_DOMYSLNE_H,
+        ciecia=CIECIA_H,
     )
 
 
@@ -980,10 +1025,10 @@ def api_wynik():
             return jsonify({"blad": "koniec zaznaczenia musi być po początku"}), 400
 
         if request.args.get("tryb") == "tau":
-            ciecie = int(parametr("ciecie", CIECIE_DOMYSLNE_H))
-            if ciecie < 0:
+            ciecie = parametr("ciecie")
+            if ciecie is not None and ciecie < 0:
                 return jsonify({"blad": "N nie może być ujemne"}), 400
-            r = licz_tau(od, do, ciecie)
+            r = licz_tau(od, do, None if ciecie is None else int(ciecie))
         else:
             tau = parametr("tau", TAU_DOMYSLNE_H)
             eta = parametr("eta", ETA_DOMYSLNA)
@@ -999,7 +1044,7 @@ def api_wynik():
             kwh_na_m3=KWH_NA_M3,
             tau_domyslne=TAU_DOMYSLNE_H,
         )
-        return jsonify({"html": html, "wykres": r.get("wykres")})
+        return jsonify({"html": html, "wykres": r.get("wykres"), "ciecie": r.get("n")})
 
     except ValueError as exc:
         return jsonify({"blad": f"niepoprawna wartość: {exc}"}), 400

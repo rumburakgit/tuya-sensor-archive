@@ -141,13 +141,16 @@ Różnica dom − zewnątrz maleje wykładniczo: `T_dom − T_zew ~ e^(−t/τ)`
 
 ### Odcięcie początku
 
-Pierwsze godziny stygnięcia to szybkie stygnięcie samego powietrza, nie murów. Program sam
-odcina **N h** od początku zaznaczenia (domyślnie **N = 8**, do zmiany w polu obok). Odcięty
-kawałek jest pokazany na wykresie na szaro. Wszystkie obliczenia τ i warunki 4–8 dotyczą
-okresu po odcięciu.
+Pierwsze godziny stygnięcia to szybkie stygnięcie samego powietrza, nie murów. Program liczy
+τ dla odcięcia **N = 6, 8, 12, 18 i 24 h** od początku zaznaczenia i sam wybiera **N główne**:
 
-Dodatkowo τ liczone jest też dla N = 6 i N = 12. Gdy wyniki różnią się o ponad 15%
-(`(max − min) / τ(N=8)`), ostrzeżenie: „widać dwie stałe czasowe, odetnij więcej”.
+- najmniejsze N, od którego τ się stabilizuje — zmiana τ (wersja dokładna) względem kolejnego
+  wariantu ≤ 5%; pod uwagę brane są tylko warianty z τ i co najmniej 48 h danych po odcięciu;
+- gdy stabilizacji nie ma — największe N z co najmniej 48 h danych po odcięciu, z ostrzeżeniem
+  (warunek 3: widać dwie stałe czasowe, trzeba zaznaczyć dłuższe stygnięcie).
+
+N główne można też wybrać ręcznie z listy (domyślnie „auto”). Odcięty kawałek jest pokazany na
+wykresach na szaro. Wynik główny i warunki 4–8 dotyczą okresu po odcięciu N głównego.
 
 ### Wersja prosta (stała T_zew, wystarczą początek i koniec)
 
@@ -162,24 +165,29 @@ dT_kon   = T_dom_koniec − T_zew_sr
 ### Wersja dokładniejsza (dopasowanie krzywej, gdy T_zew się zmienia)
 
 Na **średnich godzinowych** (ważonych czasem) T_dom symulowana jest godzina po godzinie od
-zmierzonej T_dom na starcie (pierwsza ważna godzina po odcięciu N), ze zmierzoną T_zew:
+pierwszej ważnej godziny po odcięciu N, ze zmierzoną T_zew:
 
 ```
-T_sym[i+1] = T_sym[i] − Δt/τ · (T_sym[i] − T_zew[i])        (Δt = 1 h; brak T_zew → ostatnia znana)
+T_sym[start] = T_start
+T_sym[i+1]   = T_sym[i] − Δt/τ · (T_sym[i] − T_zew[i])      (Δt = 1 h; brak T_zew → ostatnia znana)
 ```
 
-τ dokładne = τ minimalizujące błąd RMS krzywej względem zmierzonej T_dom w ważnych godzinach,
-szukane złotym podziałem w przedziale 20–1000 h (dokładność 0,01 h). Gdy wynik leży przy
-końcu przedziału — ostrzeżenie (najlepsze τ może być poza nim, np. gdy T_dom prawie nie spada).
+Dopasowywane są **dwa parametry: T_start i τ** — te, które minimalizują błąd RMS krzywej
+względem zmierzonej T_dom we wszystkich ważnych godzinach (łącznie z pierwszą). Start od
+zmierzonej T_dom był zbyt czuły na pojedynczy zaszumiony odczyt na starcie. Krzywa zależy od
+T_start liniowo, więc dla danego τ najlepsze T_start wynika wprost z najmniejszych kwadratów;
+τ szukane jest złotym podziałem w przedziale 20–1000 h (dokładność 0,01 h). Gdy wynik leży
+przy końcu przedziału — ostrzeżenie (najlepsze τ może być poza nim, np. gdy T_dom prawie nie
+spada).
 
 Dawna regresja pochodnych (y_i = ΔT_dom/Δt na x_i = T_dom − T_zew) odpadła: przy spadku rzędu
 0,05 K/h godzinowe pochodne to głównie szum czujników (R² ≈ 0,1 na prawdziwym stygnięciu).
 
-Kontrola jakości: R² krzywej z dopasowanym τ (względem średniej T_dom) i błąd RMS [K]. Do tego
+Kontrola jakości: R² krzywej z dopasowanymi T_start i τ (względem średniej T_dom) i błąd RMS [K]. Do tego
 wykresy: T_dom zmierzona i z modelu oraz ln(T_dom − T_zew) z prostą o nachyleniu −1/τ.
 
 Obie wersje τ pokazywane obok siebie. **Wynikiem głównym jest wersja dokładna** (radzi sobie ze
-zmienną T_zew), prosta jest kontrolą; kontrola N = 6/8/12 dotyczy wersji dokładnej, warunki 5–6
+zmienną T_zew), prosta jest kontrolą; wybór N głównego dotyczy wersji dokładnej, warunki 5–6
 z definicji wersji prostej. Gdy obie wersje różnią się o ponad 15% — dodatkowe ostrzeżenie.
 
 ### Warunki dla τ (czy okres nadaje się do liczenia τ)
@@ -188,7 +196,7 @@ z definicji wersji prostej. Gdy obie wersje różnią się o ponad 15% — dodat
 |---|---|---|---|
 | 1 | Piec nie grzeje | `praca_grzejnika()` w całym zaznaczeniu (z odciętym początkiem): `czas_pracy_h = 0`, bez mostków | **błąd** |
 | 2 | Dom równo nagrzany przed startem | rozrzut T_dom (max − min średnich godzinowych) ≤ 1 K w 48 h przed początkiem zaznaczenia; spełnione tylko dla ostatnich 24 h → liczymy z dopiskiem | ostrzeżenie |
-| 3 | Jedna stała czasowa | τ dla N = 6, 8, 12 różni się o ≤ 15% | ostrzeżenie „widać dwie stałe czasowe, odetnij więcej” |
+| 3 | Stabilizacja τ | zmiana τ względem kolejnego N ≤ 5% dla któregoś N (warianty z ≥ 48 h po odcięciu) | ostrzeżenie — wzięte największe N z ≥ 48 h danych |
 | 4 | Długość okresu (po odcięciu) | ≥ 48 h; 48–72 h → dopisek „lepiej ≥ 72 h” | **błąd** |
 | 5 | Wystarczający spadek | ln(dT_start / dT_kon) ≥ 0,25 (np. różnica spadła z 9 do 7 K lub bardziej) | **błąd** |
 | 6 | Różnica temperatur na końcu | dT_kon ≥ 3 K | **błąd** |
@@ -201,7 +209,7 @@ Sens warunków:
 1. Każde grzanie zaniża tempo stygnięcia, więc τ wychodzi za duże.
 2. Mury nagrzane równo z powietrzem — inaczej stygnięcie miesza dwie stałe czasowe. Przy
    τ ≈ 170 h mury potrzebują raczej 2 dób niż jednej.
-3. Gdy wynik zależy od długości odcięcia, szybka część (powietrze) jeszcze trwa.
+3. Gdy τ wciąż rośnie z długością odcięcia, szybka część (powietrze) jeszcze trwa.
 4–6. Przy krótkim okresie albo małym spadku ln(dT_start/dT_kon) jest bliski 0 i małe błędy
    pomiaru mocno zmieniają τ.
 7. Gdy na zewnątrz jest cieplej, dom się nie wychładza zgodnie z modelem.
@@ -223,11 +231,11 @@ z *Założeniami* innych źródeł ciepła nie ma.
 - Zaznaczenie fragmentu czasu na wykresie (ECharts `brush` po osi czasu), przyciągane do pełnych
   godzin; obok pola od–do do poprawienia ręcznie. Przełącznik **licz H / licz τ**.
 - Pola parametrów: τ (170 h), η (0,9), V_cwu (0), V_gaz z licznika (puste = szacunek) w trybie H;
-  N (8 h) w trybie τ.
+  N główne w trybie τ (auto albo 6/8/12/18/24 h).
 - Wynik H: duże H z poprawką, obok mniejszym drukiem H bez poprawki; składniki (t, dT_sr,
   ΔT_dom, E, V_gaz, pole, k, V_cwu z dopiskiem „Pusty dom: V_cwu = 0”); tabela warunków z
   wartością, progiem i statusem (OK / dopisek / ostrzeżenie / błąd).
-- Wynik τ: obie wersje, τ dla N = 6/8/12, RMS i R² krzywej, wykresy krzywej z modelu
+- Wynik τ: obie wersje, T_start, τ dla N = 6/8/12/18/24, RMS i R² krzywej, wykresy krzywej z modelu
   i ln(T_dom − T_zew) z prostą, odcięty początek na szaro na wykresach, tabela warunków.
 - Wyniki liczone na żywo, nic nie jest zapisywane.
 - Statystyki z odczytów (całki, średnie, pokrycie, średnie godzinowe, dopasowanie τ do
@@ -248,7 +256,9 @@ z *Założeniami* innych źródeł ciepła nie ma.
 7. T_dom: średnia grupy `mieszkanie`; strych = „zewnątrz” (TODO 2).
 8. Wyniki tylko na żywo (TODO 3).
 9. Wynik główny H z poprawką τ, obok mniejszym drukiem H bez poprawki.
-10. Odcięcie początku stygnięcia: N = 8 h (zmienialne), na szaro; kontrola N = 6 / 12, próg 15%.
+10. Odcięcie początku stygnięcia: warianty N = 6/8/12/18/24 h, N główne = najmniejsze, od którego
+    τ się stabilizuje (≤ 5%); bez stabilizacji największe N z ≥ 48 h danych, z ostrzeżeniem;
+    na szaro (pierwotnie N = 8 h z kontrolą N = 6 / 12, próg 15%).
 11. Stała temperatura przed stygnięciem: 48 h, rozrzut ≤ 1 K; tylko 24 h → dopisek; gorzej →
     ostrzeżenie.
 12. Krok w wersji dokładnej: x_i = średnia z obu końców kroku (nieaktualne — wersja dokładna
@@ -267,8 +277,12 @@ z *Założeniami* innych źródeł ciepła nie ma.
 1. **Wersja dokładna τ — dopasowanie krzywej zamiast regresji pochodnych.** Na prawdziwym
    stygnięciu (5.11 08:00 – 9.11 06:00, piec wyłączony) R² regresji pochodnych wyszło 0,09:
    godzinowe zmiany T_dom są małe (ok. −0,05…−0,07 K/h), a słońce co popołudnie podnosi T_dom
-   o 1–1,5 K. Teraz τ jest dopasowywane do krzywej (ten sam okres, N = 8: τ = 149 h, R² krzywej
-   0,87, błąd RMS 0,6 K; wersja prosta 144 h), a warunek 8 sprawdza R² tej krzywej.
+   o 1–1,5 K. Teraz τ jest dopasowywane do krzywej, a warunek 8 sprawdza R² tej krzywej.
+   Najpierw krzywa startowała od zmierzonej T_dom (N = 8: τ = 149 h, R² 0,87; dla N = 6/8/12
+   τ = 122/149/168 h — wynik mocno zależał od odczytu na starcie). Z dopasowanym T_start ten sam
+   okres daje τ = 169/176/181/185/187 h dla N = 6/8/12/18/24 (zmiany 3,7/3,1/2,3/1,0%), więc
+   τ główne = 169 h przy N = 6, R² krzywej 0,91, błąd RMS 0,54 K; wersja prosta 133 h (różnica
+   22% → ostrzeżenie: wersja prosta zakłada stałą T_zew).
 2. Δt w kroku przy krótszej ostatniej godzinie = odległość środków obu godzin.
 3. Na wykresie ln(T_dom − T_zew) przy zmiennej T_zew punkty mocno falują (dobowy cykl T_zew,
    T_dom za nim nie nadąża) — prosta o nachyleniu −1/τ jest tam orientacyjna; lepiej ocenia model

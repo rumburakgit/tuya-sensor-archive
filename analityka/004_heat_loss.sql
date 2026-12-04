@@ -402,16 +402,21 @@ $$;
 -- 6. Krzywa stygnięcia z modelu i dopasowanie τ
 -- --------------------------------------------------
 
--- Symuluje T_dom godzina po godzinie (krok Eulera) od zmierzonej T_dom
--- w pierwszym elemencie tablic:
+-- Poprzednia wersja (start z pomiaru, jeden parametr) miała inne sygnatury.
+drop function if exists public.symuluj_stygniecie(float8[], float8[], float8[], float8);
+drop function if exists public.rms_krzywej(float8[], float8[], float8[], boolean[], float8);
+drop function if exists public.dopasuj_tau_krzywej(jsonb, integer, float8, float8, float8);
+drop function if exists public.krzywa_stygniecia(jsonb, integer, float8);
+
+-- Symuluje T_dom godzina po godzinie (krok Eulera) od p_t_start:
 --     T_sym[i+1] = T_sym[i] − Δt/τ · (T_sym[i] − T_zew[i])
 -- Δt = odległość środków kolejnych godzin; brak T_zew w godzinie → ostatnia
 -- znana. Tablice to kolejne godziny (bez dziur w numeracji).
 create or replace function public.symuluj_stygniecie(
     p_dlugosc float8[],
-    p_t_dom float8[],
     p_t_zew float8[],
-    p_tau float8
+    p_tau float8,
+    p_t_start float8
 )
 returns float8[]
 language plpgsql
@@ -419,11 +424,11 @@ immutable
 set search_path = public
 as $$
 declare
-    v_sym float8[] := array[p_t_dom[1]];
+    v_sym float8[] := array[p_t_start];
     v_zew float8 := p_t_zew[1];
     v_dt float8;
 begin
-    for i in 2..coalesce(array_length(p_t_dom, 1), 0) loop
+    for i in 2..coalesce(array_length(p_dlugosc, 1), 0) loop
         v_dt := (p_dlugosc[i - 1] + p_dlugosc[i]) / 2;
         v_sym := v_sym || (v_sym[i - 1] - v_dt / p_tau * (v_sym[i - 1] - v_zew));
         v_zew := coalesce(p_t_zew[i], v_zew);
@@ -433,13 +438,97 @@ end;
 $$;
 
 
--- Krzywa z modelu od pierwszej ważnej godziny h >= p_od_h (start z pomiaru)
--- dla stałej czasowej p_tau. p_godziny w kształcie pola 'godziny'
--- z strata_ciepla_tau.
+-- Dla danego τ: najlepsza temperatura startowa i błąd RMS krzywej względem
+-- zmierzonej T_dom w ważnych godzinach. Krzywa zależy od T_start liniowo:
+-- T_sym[i] = T_start · c[i] + d[i] (d — krzywa od 0, c[i] = Π(1 − Δt/τ)), więc
+-- T_start wynika wprost z najmniejszych kwadratów. Jedno przejście, same sumy:
+--     T_start = Σ c·r / Σ c²,  r = T_dom − d,  Σ błąd² = Σ r² − (Σ c·r)² / Σ c²
+create or replace function public.blad_krzywej(
+    p_dlugosc float8[],
+    p_t_dom float8[],
+    p_t_zew float8[],
+    p_wazna boolean[],
+    p_tau float8,
+    out t_start float8,
+    out rmse float8
+)
+language plpgsql
+immutable
+set search_path = public
+as $$
+declare
+    v_c float8 := 1;
+    v_d float8 := 0;
+    v_zew float8 := p_t_zew[1];
+    v_k float8;
+    v_r float8;
+    v_scc float8 := 0;
+    v_scr float8 := 0;
+    v_srr float8 := 0;
+    v_n integer := 0;
+begin
+    for i in 1..coalesce(array_length(p_dlugosc, 1), 0) loop
+        if i > 1 then
+            v_k := (p_dlugosc[i - 1] + p_dlugosc[i]) / 2 / p_tau;
+            v_d := v_d - v_k * (v_d - v_zew);
+            v_c := v_c * (1 - v_k);
+            v_zew := coalesce(p_t_zew[i], v_zew);
+        end if;
+        if p_wazna[i] and p_t_dom[i] is not null then
+            v_r := p_t_dom[i] - v_d;
+            v_scc := v_scc + v_c * v_c;
+            v_scr := v_scr + v_c * v_r;
+            v_srr := v_srr + v_r * v_r;
+            v_n := v_n + 1;
+        end if;
+    end loop;
+
+    if v_n = 0 or v_scc = 0 then
+        return;
+    end if;
+    t_start := v_scr / v_scc;
+    rmse := sqrt(greatest(v_srr - v_scr * v_scr / v_scc, 0) / v_n);
+end;
+$$;
+
+
+-- Godziny od pierwszej ważnej godziny h >= p_od_h, jako tablice.
+create or replace function public.godziny_stygniecia(
+    p_godziny jsonb,
+    p_od_h integer,
+    out h integer[],
+    out dlugosc float8[],
+    out t_dom float8[],
+    out t_zew float8[],
+    out wazna boolean[]
+)
+language sql
+immutable
+set search_path = public
+as $$
+select
+    array_agg(g.h order by g.h),
+    array_agg(g.dlugosc_h order by g.h),
+    array_agg(g.t_dom order by g.h),
+    array_agg(g.t_zew order by g.h),
+    array_agg(g.wazna order by g.h)
+from jsonb_to_recordset(p_godziny)
+    as g(h integer, dlugosc_h float8, t_dom float8, t_zew float8, wazna boolean)
+where g.h >= (
+    select min(y.h)
+    from jsonb_to_recordset(p_godziny) as y(h integer, wazna boolean)
+    where y.h >= p_od_h and y.wazna
+);
+$$;
+
+
+-- Krzywa z modelu od pierwszej ważnej godziny h >= p_od_h dla τ i T_start.
+-- p_godziny w kształcie pola 'godziny' z strata_ciepla_tau.
 create or replace function public.krzywa_stygniecia(
     p_godziny jsonb,
     p_od_h integer,
-    p_tau float8
+    p_tau float8,
+    p_t_start float8
 )
 returns table (
     h integer,
@@ -451,65 +540,22 @@ language sql
 immutable
 set search_path = public
 as $$
-with
-godz as (
-    select x.*
-    from jsonb_to_recordset(p_godziny)
-        as x(h integer, dlugosc_h float8, t_dom float8, t_zew float8, wazna boolean)
-    where x.h >= (
-        select min(y.h)
-        from jsonb_to_recordset(p_godziny) as y(h integer, wazna boolean)
-        where y.h >= p_od_h and y.wazna
-    )
-),
-tablice as (
-    select
-        array_agg(g.h order by g.h) as h,
-        array_agg(g.t_dom order by g.h) as t_dom,
-        array_agg(g.wazna order by g.h) as wazna,
-        symuluj_stygniecie(
-            array_agg(g.dlugosc_h order by g.h),
-            array_agg(g.t_dom order by g.h),
-            array_agg(g.t_zew order by g.h),
-            p_tau
-        ) as t_sym
-    from godz g
-    having count(*) > 0 and p_tau > 0
-)
 select u.h, u.t_dom, u.t_sym, u.wazna
-from tablice t
-cross join lateral unnest(t.h, t.t_dom, t.t_sym, t.wazna) as u(h, t_dom, t_sym, wazna)
+from godziny_stygniecia(p_godziny, p_od_h) g
+cross join lateral unnest(
+    g.h, g.t_dom, symuluj_stygniecie(g.dlugosc, g.t_zew, p_tau, p_t_start), g.wazna
+) as u(h, t_dom, t_sym, wazna)
+where p_tau > 0 and p_t_start is not null
 order by u.h;
 $$;
 
 
--- Błąd RMS krzywej z modelu względem pomiaru w ważnych godzinach po starcie.
-create or replace function public.rms_krzywej(
-    p_dlugosc float8[],
-    p_t_dom float8[],
-    p_t_zew float8[],
-    p_wazna boolean[],
-    p_tau float8
-)
-returns float8
-language sql
-immutable
-set search_path = public
-as $$
-select sqrt(avg((u.t_dom - u.t_sym) ^ 2))
-from unnest(
-    p_t_dom,
-    symuluj_stygniecie(p_dlugosc, p_t_dom, p_t_zew, p_tau),
-    p_wazna
-) with ordinality as u(t_dom, t_sym, wazna, i)
-where u.wazna and u.i > 1;
-$$;
-
-
--- Wersja dokładna τ: τ minimalizujące błąd RMS krzywej z modelu względem
--- zmierzonej T_dom (ważne godziny po starcie), przeszukiwanie złotym
--- podziałem w [p_tau_min, p_tau_max] h. punkty = ważne godziny w błędzie;
--- na_granicy = τ przy końcu przedziału (minimum może leżeć poza nim).
+-- Wersja dokładna τ: dwa parametry (T_start, τ) minimalizujące błąd RMS
+-- krzywej z modelu względem zmierzonej T_dom w ważnych godzinach. τ szukane
+-- złotym podziałem w [p_tau_min, p_tau_max] h, T_start dla każdego τ wprost
+-- (blad_krzywej). Pojedynczy zaszumiony odczyt na starcie nie przesuwa wtedy
+-- całej krzywej. punkty = ważne godziny w błędzie; na_granicy = τ przy końcu
+-- przedziału (minimum może leżeć poza nim).
 create or replace function public.dopasuj_tau_krzywej(
     p_godziny jsonb,
     p_od_h integer,
@@ -519,6 +565,7 @@ create or replace function public.dopasuj_tau_krzywej(
 )
 returns table (
     tau float8,
+    t_start float8,
     rmse float8,
     punkty integer,
     na_granicy boolean
@@ -528,11 +575,9 @@ immutable
 set search_path = public
 as $$
 declare
-    v_dlugosc float8[];
-    v_t_dom float8[];
-    v_t_zew float8[];
-    v_wazna boolean[];
+    g record;
     v_punkty integer;
+    v_wynik record;
     v_zloty constant float8 := (sqrt(5.0) - 1) / 2;
     v_a float8 := p_tau_min;
     v_b float8 := p_tau_max;
@@ -541,50 +586,41 @@ declare
     v_fc float8;
     v_fd float8;
 begin
-    select
-        array_agg(g.dlugosc_h order by g.h),
-        array_agg(g.t_dom order by g.h),
-        array_agg(g.t_zew order by g.h),
-        array_agg(g.wazna order by g.h)
-    into v_dlugosc, v_t_dom, v_t_zew, v_wazna
-    from jsonb_to_recordset(p_godziny)
-        as g(h integer, dlugosc_h float8, t_dom float8, t_zew float8, wazna boolean)
-    where g.h >= (
-        select min(y.h)
-        from jsonb_to_recordset(p_godziny) as y(h integer, wazna boolean)
-        where y.h >= p_od_h and y.wazna
-    );
+    select * into g from godziny_stygniecia(p_godziny, p_od_h);
 
     select count(*) into v_punkty
-    from unnest(v_wazna) with ordinality as w(wazna, i)
-    where w.wazna and w.i > 1;
+    from unnest(g.wazna, g.t_dom) as w(wazna, t_dom)
+    where w.wazna and w.t_dom is not null;
 
-    if v_punkty < 2 then
+    -- Dwa parametry: potrzeba co najmniej trzech punktów.
+    if v_punkty < 3 then
         return;
     end if;
 
     v_c := v_b - v_zloty * (v_b - v_a);
     v_d := v_a + v_zloty * (v_b - v_a);
-    v_fc := rms_krzywej(v_dlugosc, v_t_dom, v_t_zew, v_wazna, v_c);
-    v_fd := rms_krzywej(v_dlugosc, v_t_dom, v_t_zew, v_wazna, v_d);
+    v_fc := (blad_krzywej(g.dlugosc, g.t_dom, g.t_zew, g.wazna, v_c)).rmse;
+    v_fd := (blad_krzywej(g.dlugosc, g.t_dom, g.t_zew, g.wazna, v_d)).rmse;
     while v_b - v_a > p_dokladnosc loop
         if v_fc < v_fd then
             v_b := v_d;
             v_d := v_c;
             v_fd := v_fc;
             v_c := v_b - v_zloty * (v_b - v_a);
-            v_fc := rms_krzywej(v_dlugosc, v_t_dom, v_t_zew, v_wazna, v_c);
+            v_fc := (blad_krzywej(g.dlugosc, g.t_dom, g.t_zew, g.wazna, v_c)).rmse;
         else
             v_a := v_c;
             v_c := v_d;
             v_fc := v_fd;
             v_d := v_a + v_zloty * (v_b - v_a);
-            v_fd := rms_krzywej(v_dlugosc, v_t_dom, v_t_zew, v_wazna, v_d);
+            v_fd := (blad_krzywej(g.dlugosc, g.t_dom, g.t_zew, g.wazna, v_d)).rmse;
         end if;
     end loop;
 
     tau := (v_a + v_b) / 2;
-    rmse := rms_krzywej(v_dlugosc, v_t_dom, v_t_zew, v_wazna, tau);
+    select * into v_wynik from blad_krzywej(g.dlugosc, g.t_dom, g.t_zew, g.wazna, tau);
+    t_start := v_wynik.t_start;
+    rmse := v_wynik.rmse;
     punkty := v_punkty;
     na_granicy := tau - p_tau_min < 1 or p_tau_max - tau < 1;
     return next;
@@ -596,7 +632,7 @@ $$;
 -- 7. Statystyki okresu stygnięcia do liczenia τ
 -- --------------------------------------------------
 
--- p_ciecia — długości odciętego początku w pełnych godzinach (np. {6,8,12}).
+-- p_ciecia — długości odciętego początku w pełnych godzinach (np. {6,8,12,18,24}).
 -- Zwraca jsonb:
 --   czujniki, pokrycie_zew   jak w strata_ciepla_h (dla całego zaznaczenia)
 --   godziny   [{h, poczatek, dlugosc_h, t_dom, t_zew, wazna}] od p_od − p_przed
@@ -606,15 +642,16 @@ $$;
 --     t_dom_start, t_dom_koniec  T_dom na granicach (okno ± p_okno)
 --     t_zew_sr                 średnia T_zew po odcięciu
 --     dt_start, dt_kon, ln_spadku, tau_proste   wersja prosta
---     tau_dokladne, rmse_krzywej, punkty, na_granicy  wersja dokładna:
---                              τ dopasowane do krzywej (dopasuj_tau_krzywej)
+--     tau_dokladne, t_start_krzywej, rmse_krzywej, punkty, na_granicy
+--                              wersja dokładna: τ i T_start dopasowane do krzywej
+--                              (dopasuj_tau_krzywej)
 --     r2_krzywej, krzywa       zgodność krzywej z modelu z pomiarem: R² względem
 --                              średniej T_dom, krzywa = [[h, T_sym], ...]
 --     godziny_wazne, godziny_cieplej  godziny, w których T_zew >= T_dom
 create or replace function public.strata_ciepla_tau(
     p_od timestamptz,
     p_do timestamptz,
-    p_ciecia integer[] default array[6, 8, 12],
+    p_ciecia integer[] default array[6, 8, 12, 18, 24],
     p_okno interval default interval '90 minutes',
     p_pokrycie_min float8 default 0.9,
     p_przed interval default interval '48 hours',
@@ -717,6 +754,7 @@ begin
             gs.t_dom - z.t_zew_sr as dt_start,
             gk.t_dom - z.t_zew_sr as dt_kon,
             f.tau as tau_dokladne,
+            f.t_start as t_start_krzywej,
             f.rmse as rmse_krzywej,
             f.punkty,
             f.na_granicy,
@@ -742,6 +780,7 @@ begin
         'tau_proste', case when w.dt_start > 0 and w.dt_kon > 0 and w.dt_start > w.dt_kon
                            then w.t_h / ln(w.dt_start / w.dt_kon) end,
         'tau_dokladne', w.tau_dokladne,
+        't_start_krzywej', w.t_start_krzywej,
         'rmse_krzywej', w.rmse_krzywej,
         'punkty', w.punkty,
         'na_granicy', w.na_granicy,
@@ -761,17 +800,17 @@ begin
     from jsonb_array_elements(v_warianty) as w(v)
     left join lateral (
         select
-            1 - sum((c.t_dom - c.t_sym) ^ 2) filter (where c.wazna and c.h > c.h0)
+            1 - sum((c.t_dom - c.t_sym) ^ 2) filter (where c.wazna)
               / nullif(
-                    var_pop(c.t_dom) filter (where c.wazna and c.h > c.h0)
-                  * count(*) filter (where c.wazna and c.h > c.h0), 0
+                    var_pop(c.t_dom) filter (where c.wazna)
+                  * count(*) filter (where c.wazna), 0
                 ) as r2,
             jsonb_agg(jsonb_build_array(c.h, c.t_sym) order by c.h) as krzywa
-        from (
-            select s.*, min(s.h) over () as h0
-            from krzywa_stygniecia(
-                v_godziny, (w.v->>'n')::integer, (w.v->>'tau_dokladne')::float8
-            ) s
+        from krzywa_stygniecia(
+            v_godziny,
+            (w.v->>'n')::integer,
+            (w.v->>'tau_dokladne')::float8,
+            (w.v->>'t_start_krzywej')::float8
         ) c
     ) k on true;
 
@@ -808,16 +847,19 @@ revoke execute on function public.czujniki_okresu_strat(
     text, timestamptz, timestamptz, float8, interval
 ) from public, anon, authenticated;
 
-revoke execute on function public.symuluj_stygniecie(float8[], float8[], float8[], float8)
+revoke execute on function public.symuluj_stygniecie(float8[], float8[], float8, float8)
     from public, anon, authenticated;
 
-revoke execute on function public.rms_krzywej(float8[], float8[], float8[], boolean[], float8)
+revoke execute on function public.blad_krzywej(float8[], float8[], float8[], boolean[], float8)
+    from public, anon, authenticated;
+
+revoke execute on function public.godziny_stygniecia(jsonb, integer)
     from public, anon, authenticated;
 
 revoke execute on function public.dopasuj_tau_krzywej(jsonb, integer, float8, float8, float8)
     from public, anon, authenticated;
 
-revoke execute on function public.krzywa_stygniecia(jsonb, integer, float8)
+revoke execute on function public.krzywa_stygniecia(jsonb, integer, float8, float8)
     from public, anon, authenticated;
 
 revoke execute on function public.strata_ciepla_h(
@@ -844,16 +886,19 @@ grant execute on function public.czujniki_okresu_strat(
     text, timestamptz, timestamptz, float8, interval
 ) to service_role;
 
-grant execute on function public.symuluj_stygniecie(float8[], float8[], float8[], float8)
+grant execute on function public.symuluj_stygniecie(float8[], float8[], float8, float8)
     to service_role;
 
-grant execute on function public.rms_krzywej(float8[], float8[], float8[], boolean[], float8)
+grant execute on function public.blad_krzywej(float8[], float8[], float8[], boolean[], float8)
+    to service_role;
+
+grant execute on function public.godziny_stygniecia(jsonb, integer)
     to service_role;
 
 grant execute on function public.dopasuj_tau_krzywej(jsonb, integer, float8, float8, float8)
     to service_role;
 
-grant execute on function public.krzywa_stygniecia(jsonb, integer, float8)
+grant execute on function public.krzywa_stygniecia(jsonb, integer, float8, float8)
     to service_role;
 
 grant execute on function public.strata_ciepla_h(
