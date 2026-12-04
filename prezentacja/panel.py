@@ -49,6 +49,11 @@ PREZENTACJE = [
         "skrypt": "app_wykluczenia.py",
         "port": 5004,
     },
+    {
+        "nazwa": "Strata ciepła (H, τ)",
+        "skrypt": "app_strata.py",
+        "port": 5005,
+    },
 ]
 
 ODSWIEZANIE_MS = 100

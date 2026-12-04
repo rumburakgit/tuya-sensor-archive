@@ -10,8 +10,11 @@ opis: `wykluczenia/SPECYFIKACJA.md`).
 ## Wdrożenie
 
 Zawartość `000_sensor_exclusions.sql`, `002_heating_periods.sql`, `001_sensor_aggregates.sql`
-i `003_gas_usage.sql` — w tej kolejności — wkleić w Supabase → SQL Editor i uruchomić
-(funkcje z 001–003 czytają widok z 000; `przelicz_srednie()` z 001 wywołuje funkcję wykrywania z 002).
+`003_gas_usage.sql` i `004_heat_loss.sql` — w tej kolejności — wkleić w Supabase → SQL Editor i uruchomić
+(funkcje z 001–004 czytają widok z 000; `przelicz_srednie()` z 001 wywołuje funkcję wykrywania z 002).
+`004_heat_loss.sql` niczego nie zapisuje: liczy na żądanie statystyki temperatur do współczynnika strat
+ciepła H i stałej czasowej τ (`strata_ciepla_h()`, `strata_ciepla_tau()`, aplikacja `prezentacja/app_strata.py`,
+opis: `strata_ciepla/SPECYFIKACJA.md`).
 Skrypty można bezpiecznie uruchamiać wielokrotnie (np. po zmianie definicji funkcji).
 Pierwsze wypełnienie tabeli: przycisk **Przelicz średnie** w `pobieranie/panel.py`.
 

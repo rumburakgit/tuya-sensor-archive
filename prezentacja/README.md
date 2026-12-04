@@ -106,6 +106,28 @@ zostają nietknięte. Opis: `wykluczenia/SPECYFIKACJA.md`.
 ./.venv/bin/python3 prezentacja/app_wykluczenia.py
 ```
 
+## `app_strata.py` — strata ciepła domu H i stała czasowa τ (port 5005)
+
+Wykresy temperatury jak w `app_echarts.py`; na wykresie **Temperatura** zaznacza się myszą fragment czasu
+(przyciąga do pełnych godzin, od–do można poprawić ręcznie) i przełącznikiem wybiera tryb:
+
+- **licz H** (okres ustalony, piec grzeje): `H = 1000 · E / (dT_sr · t + τ · ΔT_dom)` W/K, obok mniejszym drukiem
+  H bez poprawki na mury. Gaz z pola „V_gaz z licznika”, a gdy puste — szacunek `k · pole` z `app_gaz.py` (model A).
+  Parametry τ (130 h), η (0,9), V_cwu (0, pusty dom).
+- **licz τ** (stygnięcie, piec nie grzeje): regresja na średnich godzinowych i wersja prosta, po odcięciu N h
+  początku (domyślnie 8, na szaro); kontrolnie τ dla N = 6 i 12; wykresy krzywej z modelu i ln(T_dom − T_zew).
+
+Pod wynikiem tabela warunków z wartością, progiem i statusem (OK / dopisek / ostrzeżenie / błąd).
+Opis: `strata_ciepla/SPECYFIKACJA.md`.
+
+- Wymaga jednorazowego uruchomienia `analityka/004_heat_loss.sql` w Supabase SQL Editor.
+- Czyta `gas_calibration`, więc potrzebuje `SUPABASE_SERVICE_ROLE_KEY` (działa tylko lokalnie).
+- Działa pod adresem `http://127.0.0.1:5005`.
+
+```bash
+./.venv/bin/python3 prezentacja/app_strata.py
+```
+
 ## `streamlit_app.py` — wykresy ECharts w Streamlit (Streamlit Community Cloud)
 
 Te same cztery wykresy co `app_echarts.py` (wspólny kod wykresów i danych), ale jako aplikacja Streamlit.

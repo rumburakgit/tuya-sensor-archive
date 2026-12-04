@@ -1,0 +1,289 @@
+# Współczynnik strat ciepła domu (H) — specyfikacja
+
+Stan: **uzgodniona i zrealizowana** (`analityka/004_heat_loss.sql`, `prezentacja/app_strata.py`).
+Odpowiedzi na obie rundy pytań są wpisane w treść, a ich skrót jest w sekcji *Decyzje*. Zmiany
+wynikłe przy realizacji opisuje sekcja *Uwagi z realizacji*.
+
+## Cel
+
+Moduł pokazuje wykresy temperatur tak jak `prezentacja/app_echarts.py`. Użytkownik zaznacza na
+wykresie fragment czasu i wybiera przełącznikiem tryb:
+
+- **licz H** — współczynnik strat ciepła domu (W/K): ile watów dom traci na każdy stopień
+  różnicy temperatur dom − zewnątrz. Okres ustalony: piec grzeje, temperatura w domu stoi.
+- **licz τ** — stała czasowa domu (h). Okres stygnięcia: piec nie grzeje.
+
+Użytkownik sam wie, który okres nadaje się do którego trybu; program tylko sprawdza warunki.
+
+## Założenia
+
+- Ogrzewany jest tylko parter; wszystkie czujniki grupy `mieszkanie` są na parterze.
+- Strych nad parterem jest nieogrzewany (blaszany dach, temperatura bliska zewnętrznej), sufit
+  parteru jest ocieplony — strych traktujemy jak „zewnątrz”. Piwnicy na razie nie modelujemy
+  (TODO 2).
+- W okresach pomiarowych dom jest pusty i nie ma innych źródeł ciepła niż kocioł gazowy
+  (ludzie, gotowanie, kominek, piec węglowy). Słońca nie modelujemy.
+- Pusty dom ⇒ nie ma zużycia ciepłej wody: **V_cwu = 0** domyślnie, z widocznym dopiskiem
+  „Pusty dom: V_cwu = 0”.
+
+## Fizyka
+
+Ogólny bilans energii domu:
+
+```
+P = H · (T_dom − T_zew) + C · dT_dom/dt
+```
+
+Ciepło z pieca idzie na straty (pierwszy człon) i na nagrzanie albo ochłodzenie murów (drugi
+człon). Z pojemnością cieplną C = τ · H (τ — stała czasowa domu, w godzinach):
+
+```
+P = H · [ (T_dom − T_zew) + τ · dT_dom/dt ]
+```
+
+Gdy dT_dom/dt = 0 (temperatura w domu stoi), człon z τ znika: `P = H · (T_dom − T_zew)`.
+
+### Liczenie H dla okresu
+
+Moc chwilowa pieca nie jest znana, znane (szacowane) jest zużycie gazu w całym okresie. Bilans
+całkowany po okresie o długości t:
+
+```
+E = ∫ P dt = H · [ ∫ (T_dom − T_zew) dt  +  τ · (T_dom(koniec) − T_dom(początek)) ]
+           = H · [ dT_sr · t  +  τ · ΔT_dom ]
+```
+
+gdzie:
+
+- `E` — energia z gazu na ogrzewanie [kWh]: `(V_gaz − V_cwu) · 11,1 kWh/m³ (GAZ_KWH_NA_M3) · η`,
+- `dT_sr` — średnia ważona czasem różnica `T_dom − T_zew` w okresie [K],
+- `t` — długość okresu [h],
+- `ΔT_dom` — różnica temperatury domu między końcem a początkiem okresu [K]. T_dom na granicy
+  okresu to średnia ważona czasem z okna wyśrodkowanego na granicy, ± 1,5 h (stała
+  `OKNO_GRANICY_H` w aplikacji); pojedyncze odczyty skaczą z cyklami pieca. Gdy poza
+  zaznaczeniem nie ma danych (np. koniec = teraz), liczy się sama część okna z danymi, czyli
+  wnętrze okresu.
+
+Stąd (×1000, bo E w kWh, a H w W/K):
+
+```
+H     = 1000 · E / (dT_sr · t + τ · ΔT_dom)      ← wynik główny (z poprawką na nagrzanie murów)
+H_bez = 1000 · E / (dT_sr · t)                   ← obok, mniejszym drukiem
+```
+
+Gdy warunek 4 (dryf) jest spełniony, obie wartości różnią się najwyżej o kilka procent. Duża
+różnica od razu pokazuje, że okres nie był ustalony.
+
+### Dane wejściowe i parametry
+
+| Wielkość | Skąd |
+|---|---|
+| `T_dom` | średnia ze **stałego zestawu** czujników grupy `mieszkanie` (`sensor_groups`, bez „Temp Grzejnik”), z `sensor_readings_czyste` — zestaw niżej |
+| `T_zew` | METAR Jasionka (`weather_eprz`), z `sensor_readings_czyste` |
+| `V_gaz` | pole „V_gaz z licznika [m³]”, gdy wpisane; inaczej szacunek `k · pole`: `pole` z `praca_grzejnika()` dla okresu, `k` z modelu A w `app_gaz.py` (`Σ zużycie / Σ pole` aktywnych pomiarów z `gas_calibration`). Przy wyniku widać źródło (licznik / szacunek); przy liczniku obok szacunek dla porównania |
+| `V_cwu` | parametr, domyślnie 0 (pusty dom) |
+| `η` | parametr, sprawność kotła, domyślnie 0,9 |
+| `τ` | parametr, domyślnie 130 h (w trybie τ — liczone) |
+
+Średnie ważone czasem jak w `agreguj_wazona_czasem()` (odczyt ważny do następnego, najdłużej
+15 min dla Tuya i 60 min dla METAR), liczone z surowych odczytów dla dokładnych granic okresu
+(nie z 3-godzinnych `sensor_aggregates`, bo granice zaznaczenia są dowolne).
+
+**Zestaw czujników T_dom.** Pokrycie (ułamek okresu z ważnym odczytem) liczone jest dla każdego
+czujnika osobno. T_dom w okresie to średnia ze stałego zestawu czujników z pokryciem ≥ 90% — nie
+z czujników ważnych w danej chwili, bo średnia skakałaby, gdy któryś wypada (np. zostaje tylko
+najcieplejsza kuchnia). Czujnik poza zestawem → ostrzeżenie z jego nazwą; mniej niż połowa
+czujników w zestawie → błąd. Okna na granicach i średnie godzinowe — z tego samego zestawu.
+Godzina jest ważna, gdy każdy czujnik zestawu i T_zew pokrywają co najmniej połowę godziny.
+
+Gdy okres nachodzi na czysty pomiar z `gas_calibration`, aplikacja pokazuje o tym informację
+(z zakresem i zużyciem pomiaru), ale nie wpisuje go sama.
+
+H dziedziczy błąd mnożnika k. Dlatego przy wyniku pokazujemy, z ilu czystych pomiarów
+dopasowano k i jaki jest jego błąd walidacji „zostaw jeden” (jak w `app_gaz.py`). Mostki
+(przerwy w danych grzejnika przyjęte linią prostą) i przerwy pominięte — ostrzeżenia jak
+w `app_gaz.py`.
+
+## Warunki dla H (czy okres nadaje się do liczenia H)
+
+| # | Warunek | Próg | Gdy niespełniony |
+|---|---|---|---|
+| 1 | Długość okresu | t ≥ 24 h | **błąd** — nie liczymy |
+| 2 | Pełne doby | t = wielokrotność 24 h ± 1 h, start i koniec o tej samej godzinie lokalnej (zmiana czasu wliczona) | ostrzeżenie (bez automatycznego zaokrąglania) |
+| 3 | Różnica temperatur | dT_sr ≥ 3 K; przy 3 K ≤ dT_sr < 5 K dopisek „lepiej ≥ 5 K” | **błąd** — nie liczymy |
+| 4 | Dryf temperatury w domu | τ · \|ΔT_dom\| / (dT_sr · t) ≤ 0,10 | ostrzeżenie — liczymy, wynik niepewny |
+| 5 | Na zewnątrz zimniej niż w domu | T_zew < T_dom − 1 K przez ≥ 90% czasu | ostrzeżenie |
+| 6 | Stabilna pogoda przed okresem | \|średnia T_zew z 24 h przed − średnia T_zew z okresu\| ≤ 4 K | ostrzeżenie |
+| 7 | Gaz na ogrzewanie | V_gaz − V_cwu > 0 | **błąd** — nie liczymy |
+| 8 | Pokrycie danymi | każdy czujnik mieszkania i T_zew mają ważny odczyt przez ≥ 90% okresu | ostrzeżenie (z nazwą czujnika); **błąd**, gdy w zestawie < połowa czujników |
+
+Sens warunków:
+
+1–2. Pełne doby wyrównują cykl dobowy (słońce, noc, rytm domu).
+3. Przy małej różnicy temperatur błąd pomiaru i drobne zyski ciepła zjadają wynik.
+4. Temperatura w domu na końcu niewiele różna od tej na początku — ciepło nie poszło w mury
+   (z τ = 130 h dryf 0,5 K przy dT_sr = 15 K w 72 h daje 6%).
+5. Gdy na zewnątrz bywa cieplej niż w domu, dom zyskuje ciepło zamiast tracić.
+6. Po nagłej zmianie pogody mury jeszcze oddają albo chłoną ciepło (bezwładność), choć T_dom stoi.
+7. Bez gazu na ogrzewanie nie ma czego dzielić.
+8. Przy dużych dziurach w danych średnie opierają się na części okresu.
+
+## Szacowanie τ
+
+τ (stała czasowa domu, w godzinach) szacuje się z **okresu stygnięcia**, w którym piec nie grzeje.
+Wtedy P = 0 i bilans upraszcza się do:
+
+```
+dT_dom/dt = −(1/τ) · (T_dom − T_zew)
+```
+
+Różnica dom − zewnątrz maleje wykładniczo: `T_dom − T_zew ~ e^(−t/τ)`.
+
+### Odcięcie początku
+
+Pierwsze godziny stygnięcia to szybkie stygnięcie samego powietrza, nie murów. Program sam
+odcina **N h** od początku zaznaczenia (domyślnie **N = 8**, do zmiany w polu obok). Odcięty
+kawałek jest pokazany na wykresie na szaro. Wszystkie obliczenia τ i warunki 4–8 dotyczą
+okresu po odcięciu.
+
+Dodatkowo τ liczone jest też dla N = 6 i N = 12. Gdy wyniki różnią się o ponad 15%
+(`(max − min) / τ(N=8)`), ostrzeżenie: „widać dwie stałe czasowe, odetnij więcej”.
+
+### Wersja prosta (stała T_zew, wystarczą początek i koniec)
+
+```
+dT_start = T_dom_start  − T_zew_sr
+dT_kon   = T_dom_koniec − T_zew_sr
+τ = t / ln(dT_start / dT_kon)                    [h]
+```
+
+`T_zew_sr` — średnia ważona czasem T_zew w okresie, `t` — długość okresu w godzinach.
+
+### Wersja dokładniejsza (szeregi czasowe, gdy T_zew się zmienia)
+
+Najmniejsze kwadraty bez wyrazu wolnego po kolejnych krokach i, liczone na **średnich
+godzinowych** (ważonych czasem; surowe odczyty co kilka minut dają szum w pochodnej). Krok i =
+przejście ze średniej godziny i do i+1:
+
+```
+y_i = (T_dom_{i+1} − T_dom_i) / 1 h                          (tempo zmiany T_dom w kroku)
+x_i = ((T_dom_i − T_zew_i) + (T_dom_{i+1} − T_zew_{i+1})) / 2  (średnia z obu końców kroku)
+y_i = −(1/τ) · x_i   →   1/τ = −Σ(y_i · x_i) / Σ(x_i²)
+```
+
+Kontrola jakości: **krzywa z modelu** — T_dom symulowana godzina po godzinie od pomiaru na
+początku okresu (po odcięciu), z τ dokładnym i zmierzoną T_zew:
+`T_sym(h+1) = Tz + (T_sym(h) − Tz) · e^(−Δt/τ)`, Tz = średnia T_zew z obu końców godziny.
+R² krzywej (względem średniej T_dom) i błąd RMS [K]. R² regresji bez wyrazu wolnego jest
+pokazywany obok tylko informacyjnie (zob. *Uwagi z realizacji*). Do tego wykresy: T_dom zmierzona
+i z modelu oraz ln(T_dom − T_zew) z prostą o nachyleniu −1/τ.
+
+Obie wersje τ pokazywane obok siebie. **Wynikiem głównym jest wersja dokładna** (radzi sobie ze
+zmienną T_zew), prosta jest kontrolą; kontrola N = 6/8/12 dotyczy wersji dokładnej, warunki 5–6
+z definicji wersji prostej. Gdy obie wersje różnią się o ponad 15% — dodatkowe ostrzeżenie.
+
+### Warunki dla τ (czy okres nadaje się do liczenia τ)
+
+| # | Warunek | Próg | Gdy niespełniony |
+|---|---|---|---|
+| 1 | Piec nie grzeje | `praca_grzejnika()` w całym zaznaczeniu (z odciętym początkiem): `czas_pracy_h = 0`, bez mostków | **błąd** |
+| 2 | Dom równo nagrzany przed startem | rozrzut T_dom (max − min średnich godzinowych) ≤ 1 K w 48 h przed początkiem zaznaczenia; spełnione tylko dla ostatnich 24 h → liczymy z dopiskiem | ostrzeżenie |
+| 3 | Jedna stała czasowa | τ dla N = 6, 8, 12 różni się o ≤ 15% | ostrzeżenie „widać dwie stałe czasowe, odetnij więcej” |
+| 4 | Długość okresu (po odcięciu) | ≥ 48 h; 48–72 h → dopisek „lepiej ≥ 72 h” | **błąd** |
+| 5 | Wystarczający spadek | ln(dT_start / dT_kon) ≥ 0,25 (np. różnica spadła z 9 do 7 K lub bardziej) | **błąd** |
+| 6 | Różnica temperatur na końcu | dT_kon ≥ 3 K | **błąd** |
+| 7 | Na zewnątrz zimniej niż w domu | T_zew < T_dom w każdej średniej godzinowej | ostrzeżenie |
+| 8 | Kontrola jakości (wersja dokładna) | R² krzywej z modelu ≥ 0,9 | ostrzeżenie |
+| 9 | Pokrycie danymi | jak warunek 8 dla H | ostrzeżenie |
+
+Sens warunków:
+
+1. Każde grzanie zaniża tempo stygnięcia, więc τ wychodzi za duże.
+2. Mury nagrzane równo z powietrzem — inaczej stygnięcie miesza dwie stałe czasowe. Przy
+   τ ≈ 130 h mury potrzebują raczej 2 dób niż jednej.
+3. Gdy wynik zależy od długości odcięcia, szybka część (powietrze) jeszcze trwa.
+4–6. Przy krótkim okresie albo małym spadku ln(dT_start/dT_kon) jest bliski 0 i małe błędy
+   pomiaru mocno zmieniają τ.
+7. Gdy na zewnątrz jest cieplej, dom się nie wychładza zgodnie z modelem.
+8. Rozrzut wokół prostej oznacza, że model jednej stałej czasowej nie pasuje.
+
+Dawny warunek „brak dodatkowego ciepła” (pole „potwierdzam: pusty dom”) odpada — zgodnie
+z *Założeniami* innych źródeł ciepła nie ma.
+
+τ policzone w trybie τ nie jest zapisywane; w trybie H pole τ ma zawsze domyślnie 130 h
+(użytkownik może wpisać wartość z trybu τ ręcznie).
+
+## Aplikacja
+
+- Flask, jeden plik `prezentacja/app_strata.py`, port **5005**, pozycja w `prezentacja/panel.py`
+  (i w `pakiet/build.sh`).
+- Wykresy jak w `app_echarts.py` (wspólne `STYL_WYKRESOW` / `WYKRESY_HTML` / `WYKRESY_JS` /
+  `dane_wykresow()`), czyta tylko z Supabase, nigdy z Tuya; niczego nie zapisuje, ale czyta
+  `gas_calibration`, więc używa klucza `service_role` (przez `app_gaz.py`).
+- Zaznaczenie fragmentu czasu na wykresie (ECharts `brush` po osi czasu), przyciągane do pełnych
+  godzin; obok pola od–do do poprawienia ręcznie. Przełącznik **licz H / licz τ**.
+- Pola parametrów: τ (130 h), η (0,9), V_cwu (0), V_gaz z licznika (puste = szacunek) w trybie H;
+  N (8 h) w trybie τ.
+- Wynik H: duże H z poprawką, obok mniejszym drukiem H bez poprawki; składniki (t, dT_sr,
+  ΔT_dom, E, V_gaz, pole, k, V_cwu z dopiskiem „Pusty dom: V_cwu = 0”); tabela warunków z
+  wartością, progiem i statusem (OK / dopisek / ostrzeżenie / błąd).
+- Wynik τ: obie wersje, τ dla N = 6/8/12, R² krzywej i regresji, wykresy krzywej z modelu
+  i ln(T_dom − T_zew) z prostą, odcięty początek na szaro na wykresach, tabela warunków.
+- Wyniki liczone na żywo, nic nie jest zapisywane.
+- Statystyki z odczytów (całki, średnie, pokrycie, średnie godzinowe, regresja τ, krzywa
+  z modelu) w Postgresie — `analityka/004_heat_loss.sql`, funkcje `strata_ciepla_h()`
+  i `strata_ciepla_tau()` wołane przez `rpc()`. Python dokłada gaz (`k` tym samym kodem co model A
+  w `app_gaz.py`, `praca_grzejnika()` przez `app_gaz.cechy_zakresu()`), liczy z kilku liczb H
+  i porównuje wartości z progami warunków (progi to stałe na początku `app_strata.py`).
+
+## Decyzje (skrót odpowiedzi z pierwszej rundy)
+
+1. Pełne doby: bez automatycznego zaokrąglania, tylko ostrzeżenie (warunek H 2).
+2. V_gaz: szacunek `k · pole`; H dziedziczy błąd k (TODO 1).
+3. V_cwu: domyślnie 0 z dopiskiem „Pusty dom: V_cwu = 0”.
+4. τ w trybie H: parametr, domyślnie 130 h.
+5. η: parametr, domyślnie 0,9.
+6. Innych źródeł ciepła nie ma.
+7. T_dom: średnia grupy `mieszkanie`; strych = „zewnątrz” (TODO 2).
+8. Wyniki tylko na żywo (TODO 3).
+9. Wynik główny H z poprawką τ, obok mniejszym drukiem H bez poprawki.
+10. Odcięcie początku stygnięcia: N = 8 h (zmienialne), na szaro; kontrola N = 6 / 12, próg 15%.
+11. Stała temperatura przed stygnięciem: 48 h, rozrzut ≤ 1 K; tylko 24 h → dopisek; gorzej →
+    ostrzeżenie.
+12. Krok w wersji dokładnej: x_i = średnia z obu końców kroku.
+13. Tryb wybiera użytkownik przełącznikiem „licz H / licz τ” (TODO 4).
+14. T_dom na granicy: średnia z okna ± 1,5 h (stała w aplikacji); zaznaczenie przyciągane do
+    pełnych godzin; pełne doby z tolerancją ± 1 h według godziny lokalnej; błąd tylko przy t < 24 h.
+15. Pole „V_gaz z licznika” zastępuje szacunek; źródło gazu widoczne przy wyniku; informacja,
+    gdy okres nachodzi na czysty pomiar (bez podpowiadania wartości).
+16. Pokrycie ≥ 90% liczone dla każdego czujnika; T_dom ze stałego zestawu; czujnik poza
+    zestawem → ostrzeżenie z nazwą; < połowa czujników → błąd.
+17. Wynik główny τ — wersja dokładna; prosta jako kontrola; różnica > 15% → ostrzeżenie.
+
+## Uwagi z realizacji
+
+1. **Kontrola jakości τ (warunek 8) — R² krzywej zamiast R² regresji.** Na prawdziwym stygnięciu
+   (5.11 08:00 – 9.11 06:00, piec wyłączony) R² regresji pochodnych wyszło 0,09: godzinowe zmiany
+   T_dom są małe (ok. −0,07 K/h), a słońce co popołudnie podnosi T_dom o 1–1,5 K, więc pochodne
+   toną w szumie, choć samo τ wychodzi sensownie (154 h, wersja prosta 144 h). Próg 0,9 nie
+   byłby nigdy spełniony. Warunek 8 sprawdza więc zgodność krzywej z modelu z pomiarem
+   (ten sam okres: R² = 0,87, błąd RMS 0,6 K); R² regresji jest pokazywany obok informacyjnie.
+2. Krok regresji przy krótszej ostatniej godzinie: Δt = odległość środków obu godzin.
+3. Na wykresie ln(T_dom − T_zew) przy zmiennej T_zew punkty mocno falują (dobowy cykl T_zew,
+   T_dom za nim nie nadąża) — prosta o nachyleniu −1/τ jest tam orientacyjna; lepiej ocenia model
+   wykres krzywej.
+
+## TODO (nie na teraz)
+
+1. Zrobić więcej odczytów licznika gazu i wtedy zrezygnować z szacowania V_gaz przez k.
+2. Opcjonalna seria T_piw (czujnik w piwnicy, dojdzie później). Docelowo model
+   `P = H_zew · (T_dom − T_zew) + H_piw · (T_dom − T_piw)`. Dwóch niewiadomych nie da się
+   wyznaczyć z jednego okresu — to regresja po wielu zapisanych okresach H (wymaga TODO 3).
+   W trybie τ analogicznie regresja z dwiema zmiennymi:
+   `dT_dom/dt = −a · (T_dom − T_zew) − b · (T_dom − T_piw)`.
+3. Zapisywać policzone okresy (historia, średnie H z wielu okresów), przy każdym okresie średnią
+   prędkość wiatru i zachmurzenie z METAR oraz źródło gazu (licznik / szacunek); do mediany τ
+   i regresji H domyślnie tylko wyniki z licznika. **Uwaga:** `archive_metar.py` archiwizuje dziś tylko
+   temperaturę (`va_temperature`) — najpierw trzeba dodać do archiwizacji wiatr i zachmurzenie
+   (i dociągnąć je wstecz).
+4. Automatyczne wyszukiwanie w historii okresów spełniających warunki H lub τ.

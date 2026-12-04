@@ -25,6 +25,7 @@ SKRYPTY=(
     prezentacja/app_echarts.py
     prezentacja/app_gaz.py
     prezentacja/app_wykluczenia.py
+    prezentacja/app_strata.py
 )
 
 ARGUMENTY=()
@@ -33,7 +34,7 @@ for skrypt in "${SKRYPTY[@]}"; do
 done
 
 # Moduły z panel.py (dwa pliki o tej samej nazwie, więc wypisane ręcznie).
-for modul in archive archive_metar przelicz_srednie czujniki app_archive app_echarts app_gaz app_wykluczenia \
+for modul in archive archive_metar przelicz_srednie czujniki app_archive app_echarts app_gaz app_wykluczenia app_strata \
         tkinter.messagebox tkinter.scrolledtext tkinter.ttk \
         queue socket threading webbrowser; do
     ARGUMENTY+=(--hidden-import "$modul")
