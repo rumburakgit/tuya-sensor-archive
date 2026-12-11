@@ -152,7 +152,7 @@ w `prezentacja/panel.py`. Opcjonalnie w `.env`: `GAZ_KWH_NA_M3` (domyślnie 11,1
   pomiarów te same informacje jako znaczniki przy notatce.
 - **Modele**: współczynniki i błąd „zostaw jeden”.
 - **Czyste pomiary**: formularz (od, do, stany licznika albo zużycie, notatka); tabela z cechami,
-  przewidywaniem modelu domyślnego i różnicą; pomiar można wyłączyć z dopasowania albo usunąć.
+  przewidywaniem każdego dopasowanego modelu (A, B, C) i różnicą model − zużycie; pomiar można wyłączyć z dopasowania albo usunąć.
   Granice pomiaru mogą wypadać w trakcie grzania (pole jest addytywne).
 
 ## Dane (`analityka/003_gas_usage.sql`)

@@ -514,7 +514,7 @@ tr.wylaczony td { opacity: .45; }
     <tr>
       <th>Od</th><th>Do</th><th class="l">Zużycie [m³]</th><th class="l">Okresy</th>
       <th class="l">Praca [h]</th><th class="l">Pole</th><th class="l">Σ wzrost</th>
-      {% if domyslny %}<th class="l">Model {{ domyslny.kod }} [m³]</th><th class="l">Różnica</th>{% endif %}
+      {% for m in modele_tabeli %}<th class="l">Model {{ m.kod }} [m³]</th><th class="l">Różnica {{ m.kod }}</th>{% endfor %}
       <th>Notatka</th><th></th>
     </tr>
     {% for p in pomiary %}
@@ -526,10 +526,10 @@ tr.wylaczony td { opacity: .45; }
       <td class="l">{{ p.sumy.czas_pracy_h | liczba(1) }}</td>
       <td class="l">{{ p.sumy.pole | liczba(1) }}</td>
       <td class="l">{{ p.sumy.wzrost_mieszkania | liczba(2) }}</td>
-      {% if domyslny %}
-        <td class="l">{{ p.prognoza | liczba(2) }}</td>
-        <td class="l">{{ (p.prognoza - p.zuzycie) | liczba(2) }}</td>
-      {% endif %}
+      {% for m in modele_tabeli %}
+        <td class="l">{{ p.prognozy[m.kod] | liczba(2) }}</td>
+        <td class="l">{{ (p.prognozy[m.kod] - p.zuzycie) | liczba(2) }}</td>
+      {% endfor %}
       <td>{{ p.notatka }}{% for o in p.ostrzezenia %}<br><span class="znacznik">{{ o }}</span>{% endfor %}</td>
       <td>
         <form method="post" action="{{ url_for('przelacz_pomiar', id=p.id, od=od_formularz, do=do_formularz) }}" style="display:inline">
@@ -543,7 +543,9 @@ tr.wylaczony td { opacity: .45; }
     </tr>
     {% endfor %}
   </table>
-  <p class="slaby">Wyłączony pomiar nie bierze udziału w dopasowaniu (np. gdy wyraźnie odstaje, bo jednak nie był czysty).</p>
+  <p class="slaby">Model X = szacunek modelu dopasowanego do wszystkich włączonych pomiarów; Różnica = model − zużycie
+    (dodatnia: model przeszacowuje).
+    Wyłączony pomiar nie bierze udziału w dopasowaniu (np. gdy wyraźnie odstaje, bo jednak nie był czysty).</p>
   {% endif %}
 </section>
 </main>
@@ -572,9 +574,10 @@ def home():
         pomiary = pobierz_pomiary()
         modele, domyslny = ocen_modele(pomiary)
         for p in pomiary:
-            p["prognoza"] = (
-                przewidz(domyslny["wspolczynniki"], domyslny, p["sumy"]) if domyslny else None
-            )
+            p["prognozy"] = {
+                m["kod"]: przewidz(m["wspolczynniki"], m, p["sumy"])
+                for m in modele if m["wspolczynniki"]
+            }
 
         if do <= od:
             blad = "Koniec zakresu musi być późniejszy niż początek."
@@ -601,6 +604,8 @@ def home():
         szacunek=szacunek,
         pomiary=pomiary,
         modele=modele,
+        # Kolumny modeli w tabeli pomiarów: każdy dopasowany, alfabetycznie.
+        modele_tabeli=sorted((m for m in modele if m["wspolczynniki"]), key=lambda m: m["kod"]),
         domyslny=domyslny,
         kwh_na_m3=KWH_NA_M3,
         cena=CENA_ZL_M3,
