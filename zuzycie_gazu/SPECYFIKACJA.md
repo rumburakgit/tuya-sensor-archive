@@ -67,6 +67,11 @@ Przy polu liczonym od stałego poziomu „kocioł nie pracuje” (−0,7 °C) tr
 Dla porównania przy poziomie odniesienia 0,1 °C (pole tylko ponad progiem pracy) mnożniki
 wynoszą 0,29 / 0,12 / 0,27 — podtrzymanie byłoby wtedy mocno niedoszacowane.
 
+Uwaga (12.2026): przy nagrzewaniu z pełną mocą kotła (kaloryfery non-stop na 50 °C, maksimum
+kotła; przy podtrzymaniu ≤ 30 °C) mnożnik rośnie — nagrzewanie wychłodzonego domu 4.12 dało
+0,158 m³/°C·h. Jeden mnożnik działa dla podtrzymania i łagodnego nagrzewania; model zależny
+od intensywności pracy kotła — w `TODO.md`.
+
 ## Cechy (liczone w Postgresie)
 
 ### Pole i czas pracy — `praca_grzejnika(p_od, p_do)`
