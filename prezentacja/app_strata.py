@@ -49,7 +49,7 @@ NAZWY = {device_id: nazwa for nazwa, device_id in app_archive.DEVICES}
 # Parametry domyślne i progi (strata_ciepla/SPECYFIKACJA.md)
 # --------------------------------------------------
 
-TAU_DOMYSLNE_H = 170.0
+TAU_DOMYSLNE_H = 150.0
 ETA_DOMYSLNA = 0.9
 V_CWU_DOMYSLNE = 0.0
 # Warianty odcięcia początku stygnięcia [h]. N główne wybierane samo:

@@ -83,7 +83,7 @@ różnica od razu pokazuje, że okres nie był ustalony.
 | `V_gaz` | pole „V_gaz z licznika [m³]”, gdy wpisane; inaczej szacunek `k · pole`: `pole` z `praca_grzejnika()` dla okresu, `k` z modelu A w `app_gaz.py` (`Σ zużycie / Σ pole` aktywnych pomiarów z `gas_calibration`). Przy wyniku widać źródło (licznik / szacunek); przy liczniku obok szacunek dla porównania |
 | `V_cwu` | parametr, domyślnie 0 (pusty dom) |
 | `η` | parametr, sprawność kotła, domyślnie 0,9 |
-| `τ` | parametr, domyślnie 170 h — spójne z pomiarami stygnięcia (w trybie τ — liczone) |
+| `τ` | parametr, domyślnie 150 h — spójne z pomiarami stygnięcia (w trybie τ — liczone) |
 
 Średnie ważone czasem jak w `agreguj_wazona_czasem()` (odczyt ważny do następnego, najdłużej
 15 min dla Tuya i 60 min dla METAR), liczone z surowych odczytów dla dokładnych granic okresu
@@ -122,7 +122,7 @@ Sens warunków:
 1–2. Pełne doby wyrównują cykl dobowy (słońce, noc, rytm domu).
 3. Przy małej różnicy temperatur błąd pomiaru i drobne zyski ciepła zjadają wynik.
 4. Temperatura w domu na końcu niewiele różna od tej na początku — ciepło nie poszło w mury
-   (z τ = 170 h dryf 0,5 K przy dT_sr = 15 K w 72 h daje 8%).
+   (z τ = 150 h dryf 0,5 K przy dT_sr = 15 K w 72 h daje 7%).
 5. Gdy na zewnątrz bywa cieplej niż w domu, dom zyskuje ciepło zamiast tracić.
 6. Po nagłej zmianie pogody mury jeszcze oddają albo chłoną ciepło (bezwładność), choć T_dom stoi.
 7. Bez gazu na ogrzewanie nie ma czego dzielić.
@@ -217,7 +217,7 @@ Sens warunków:
 
 1. Każde grzanie zaniża tempo stygnięcia, więc τ wychodzi za duże.
 2. Mury nagrzane równo z powietrzem — inaczej stygnięcie miesza dwie stałe czasowe. Przy
-   τ ≈ 170 h mury potrzebują raczej 2 dób niż jednej.
+   τ ≈ 150 h mury potrzebują raczej 2 dób niż jednej.
 3. Gdy τ wciąż rośnie z długością odcięcia, szybka część (powietrze) jeszcze trwa.
 4–6. Przy krótkim okresie albo małym spadku ln(dT_start/dT_kon) jest bliski 0 i małe błędy
    pomiaru mocno zmieniają τ.
@@ -231,7 +231,7 @@ Sens warunków:
 Dawny warunek „brak dodatkowego ciepła” (pole „potwierdzam: pusty dom”) odpada — zgodnie
 z *Założeniami* innych źródeł ciepła nie ma.
 
-τ policzone w trybie τ nie jest zapisywane; w trybie H pole τ ma zawsze domyślnie 170 h
+τ policzone w trybie τ nie jest zapisywane; w trybie H pole τ ma zawsze domyślnie 150 h
 (użytkownik może wpisać wartość z trybu τ ręcznie).
 
 ## Aplikacja
@@ -243,7 +243,7 @@ z *Założeniami* innych źródeł ciepła nie ma.
   `gas_calibration`, więc używa klucza `service_role` (przez `app_gaz.py`).
 - Zaznaczenie fragmentu czasu na wykresie (ECharts `brush` po osi czasu), przyciągane do pełnych
   godzin; obok pola od–do do poprawienia ręcznie. Przełącznik **licz H / licz τ**.
-- Pola parametrów: τ (170 h), η (0,9), V_cwu (0), V_gaz z licznika (puste = szacunek) w trybie H;
+- Pola parametrów: τ (150 h), η (0,9), V_cwu (0), V_gaz z licznika (puste = szacunek) w trybie H;
   N główne w trybie τ (auto albo 6/8/12/18/24 h).
 - Wynik H: duże H z poprawką, obok mniejszym drukiem H bez poprawki; składniki (t, dT_sr,
   ΔT_dom, E, V_gaz, pole, k, V_cwu z dopiskiem „Pusty dom: V_cwu = 0”); tabela warunków z
@@ -262,8 +262,10 @@ z *Założeniami* innych źródeł ciepła nie ma.
 1. Pełne doby: bez automatycznego zaokrąglania, tylko ostrzeżenie (warunek H 2).
 2. V_gaz: szacunek `k · pole`; H dziedziczy błąd k (TODO 1).
 3. V_cwu: domyślnie 0 z dopiskiem „Pusty dom: V_cwu = 0”.
-4. τ w trybie H: parametr, domyślnie 170 h (pierwotnie 130 h; zmienione, żeby było spójne
-   z pomiarami stygnięcia — na H wpływa mało, poprawka jest mała).
+4. τ w trybie H: parametr, domyślnie 150 h (pierwotnie 130 h, potem 170 h; obecna wartość
+   to kompromis z pomiarów stygnięcia: grudzień 114 h — krótki okres, zaniżone; listopad
+   191 h — zawyżone przez słońce, przy porównywalnej długości ok. 145 h. Do ponownego
+   pomiaru na długim, pochmurnym stygnięciu. Na H wpływa mało, poprawka jest mała).
 5. η: parametr, domyślnie 0,9.
 6. Innych źródeł ciepła nie ma.
 7. T_dom: średnia grupy `mieszkanie`; strych = „zewnątrz” (TODO 2).
